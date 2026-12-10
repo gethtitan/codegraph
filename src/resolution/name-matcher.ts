@@ -31,7 +31,7 @@ import { isMinifiedContent } from '../extraction/generated-detection';
 import { getCargoWorkspaceCrateMap, parsePackageName, parseTargetPaths, parseWorkspaceMembers } from './frameworks/cargo-workspace';
 import { blankRustCode, readRustScopes, rustBindingAt, rustBindsNameAt, rustInnerBlockAt, rustBoundsOf, rustFnAt, rustImplAt, splitRustTopLevel, type RustBinding, type RustClosureCallee, type RustPatternSite, type RustScopes } from './rust-scopes';
 import { lineAt, linesOf } from './synth-utils';
-import { nodesAroundLine, nodesNamed, nodesAroundLineIn } from './nodes-around';
+import { nodesAroundLine, nodesNamed, nodesAroundLineIn, nodesNamedIn } from './nodes-around';
 /**
  * Ceiling on how many same-named definitions a FUZZY name-match strategy will
  * score. A name defined more times than this is "ubiquitous" — a method/symbol
@@ -25663,13 +25663,11 @@ function inferMemberReceiverType(receiver: string, ref: UnresolvedRef, context: 
   const fn = ref.line >= 0 ? functions[ref.line] : undefined;
   if (!cls) {
     if (ref.language === 'gdscript') {
-      const topMember = inFile.find(
+      const topMember = nodesNamedIn(inFile, name).find(
         (n) => (n.kind === 'variable' || n.kind === 'constant') && n.name === name && !n.qualifiedName.includes('::'),
       );
       if (!topMember) return null;
-      const m = /^:\s*([A-Z][\w.]*)|^([A-Z][\w.]*)\.new\b/.exec(topMember.signature ?? '');
-      const rawType = m?.[1] ?? m?.[2];
-      const found = rawType ? normalizeInferredTypeName(rawType) : null;
+      const found = extractGdscriptMemberType(topMember.signature);
       if (!found) return null;
       return fn && !receiver.startsWith('self.') && bindsNameItself(fn, name, context) ? null : found;
     }
@@ -25869,10 +25867,28 @@ function readDeclaredSupertypes(cls: Node, context: ResolutionContext): string[]
     case 'typescript': case 'tsx': case 'javascript': case 'jsx':
       return names(/\bextends\s+([\w.\\]+)/.exec(tsClassHead(lines, cls))?.[1]);
     case 'gdscript': {
-      const headLines = lines.slice(cls.startLine - 1, cls.startLine + 10);
-      for (const line of headLines) {
-        const m = /^\s*extends\s+([A-Za-z_][\w.]*)/.exec(line);
-        if (m?.[1]) return [m[1].split('.').pop()!];
+      const edgeSupers = (context.getSuperclassNodes?.(cls.id) ?? [])
+        .filter((n) => n.language === 'gdscript' && MEMBER_CLASS_KINDS.has(n.kind))
+        .map((n) => n.name);
+      if (edgeSupers.length > 0) return edgeSupers;
+
+      const startIdx = Math.max(0, cls.startLine - 1);
+      const limit = Math.min(cls.endLine, lines.length);
+      for (let i = startIdx; i < limit; i++) {
+        const line = lines[i]!;
+        if (i > startIdx && /^\s*(?:(?:static\s+)?func|var|const|signal|enum|class)\b/.test(line)) break;
+        const idMatch = (i === startIdx ? /\bextends\s+([A-Za-z_][\w.]*)/ : /^\s*extends\s+([A-Za-z_][\w.]*)/).exec(line);
+        if (idMatch?.[1]) return [idMatch[1].split('.').pop()!];
+        const pathMatch = (i === startIdx ? /\bextends\s+(['"])((?:res|uid):\/\/[^'"]+)\1/ : /^\s*extends\s+(['"])((?:res|uid):\/\/[^'"]+)\1/).exec(line);
+        if (pathMatch?.[2]) {
+          const targetFile = context.resolveModuleFile?.(pathMatch[2], cls.filePath, 'gdscript');
+          if (targetFile) {
+            const exported = context.getExportedNodesInFile?.(targetFile) ?? context.getNodesInFile(targetFile);
+            const targetClass = exported.find((n) => n.kind === 'class' && !n.qualifiedName.includes('::') && n.isExported);
+            if (targetClass) return [targetClass.name];
+          }
+          return [];
+        }
       }
       return [];
     }
@@ -26419,6 +26435,13 @@ function classHeadSupertypes(cls: Node, context: ResolutionContext): string[] {
  * parameters) — deeper ones are method, accessor and indexer bodies or
  * nested types.
  */
+/** Extract the declared or `.new()`-inferred type name from a GDScript member signature. */
+function extractGdscriptMemberType(signature: string | undefined): string | null {
+  const m = /^:\s*([A-Z][\w.]*)|^([A-Z][\w.]*)\.new\b/.exec(signature ?? '');
+  const rawType = m?.[1] ?? m?.[2];
+  return rawType ? normalizeInferredTypeName(rawType) : null;
+}
+
 function classMemberType(cls: Node, name: string, context: ResolutionContext): string | null {
   let memo = MEMBER_TYPE_MEMO.get(context);
   if (!memo) {
@@ -26428,16 +26451,14 @@ function classMemberType(cls: Node, name: string, context: ResolutionContext): s
   const key = `${cls.id}|${name}`;
   if (memo.has(key)) return memo.get(key)!;
   if (cls.language === 'gdscript') {
-    const member = context.getNodesInFile(cls.filePath).find(
+    const member = nodesNamed(context, cls.filePath, name).find(
       (n) =>
         n.language === 'gdscript' &&
         (n.kind === 'variable' || n.kind === 'constant') &&
         n.name === name &&
         n.qualifiedName === `${cls.qualifiedName}::${name}`,
     );
-    const m = /^:\s*([A-Z][\w.]*)|^([A-Z][\w.]*)\.new\b/.exec(member?.signature ?? '');
-    const rawType = m?.[1] ?? m?.[2];
-    const gdFound = rawType ? normalizeInferredTypeName(rawType) : null;
+    const gdFound = extractGdscriptMemberType(member?.signature);
     memo.set(key, gdFound);
     return gdFound;
   }

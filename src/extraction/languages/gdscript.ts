@@ -60,6 +60,52 @@ export function emitGdscriptExtendsRefs(
   }
 }
 
+/**
+ * Extract `calls` references from a GDScript `attribute` node (`obj.method(args)` / `a.b().c()`).
+ *
+ * Once a non-identifier segment (such as `attribute_call` or `call`) appears in the chain,
+ * the static receiver prefix is broken so subsequent chained calls emit bare method names
+ * rather than falsely keeping an earlier receiver like `a` for `a.b().c()`.
+ */
+export function extractGdscriptAttributeCalls(
+  node: SyntaxNode,
+  callerId: string,
+  source: string,
+  addRef: (ref: UnresolvedReference) => void,
+): void {
+  const segments: string[] = [];
+  let chainBroken = false;
+  for (const child of node.namedChildren) {
+    if (child.type === 'identifier') {
+      if (!chainBroken) {
+        segments.push(getNodeText(child, source));
+      }
+    } else if (child.type === 'attribute_call') {
+      const methodNode = child.namedChildren.find((c: SyntaxNode) => c.type === 'identifier');
+      if (methodNode) {
+        const methodName = getNodeText(methodNode, source);
+        const first = segments[0];
+        const referenceName =
+          chainBroken || segments.length === 0 || (segments.length === 1 && (first === 'self' || first === 'super'))
+            ? methodName
+            : `${segments.join('.')}.${methodName}`;
+        addRef({
+          fromNodeId: callerId,
+          referenceName,
+          referenceKind: 'calls',
+          line: child.startPosition.row + 1,
+          column: child.startPosition.column,
+        });
+      }
+      chainBroken = true;
+      segments.length = 0;
+    } else {
+      chainBroken = true;
+      segments.length = 0;
+    }
+  }
+}
+
 const GDSCRIPT_BUILTIN_TYPES = new Set([
   'void', 'bool', 'int', 'float', 'String', 'StringName', 'NodePath',
   'Vector2', 'Vector2i', 'Vector3', 'Vector3i', 'Vector4', 'Vector4i',

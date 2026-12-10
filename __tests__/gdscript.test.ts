@@ -880,4 +880,155 @@ describe('GDScript global Script Class and typed receiver resolution', () => {
     expect(anonCalls).toContain(baseTakeDamage!.id);
     expect(anonCalls).not.toContain(decoyOnly!.id);
   });
+
+  it('does not keep earlier receiver segments across chained attribute_call expressions like a.b().c()', () => {
+    const code =
+      'extends Node\n\n' +
+      'func run(a: Node) -> void:\n' +
+      '\ta.b().c()\n' +
+      '\ta.b().prop.d()\n';
+
+    const extracted = extractFromSource('scripts/chained.gd', code);
+    const callNames = extracted.unresolvedReferences
+      .filter((r) => r.referenceKind === 'calls')
+      .map((r) => r.referenceName);
+
+    expect(callNames).toContain('a.b');
+    expect(callNames).toContain('c');
+    expect(callNames).toContain('d');
+    expect(callNames).not.toContain('a.c');
+    expect(callNames).not.toContain('a.d');
+    expect(callNames).not.toContain('prop.d');
+  });
+
+  it('resolves bare Autoload Singleton references on an Anonymous Script with an inner class to the file node, not the inner class', async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gdscript-'));
+    fs.mkdirSync(path.join(tmpDir, 'autoload'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'scripts'), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(tmpDir, 'project.godot'),
+      'config_version=5\n\n' +
+        '[autoload]\n' +
+        'EventBus="*res://autoload/event_bus.gd"\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'autoload/event_bus.gd'),
+      'extends Node\n\n' +
+        'class Payload:\n' +
+        '\tvar code: int = 0\n\n' +
+        'func emit_ready() -> void:\n' +
+        '\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/consumer.gd'),
+      'extends Node\n\n' +
+        'var bus: EventBus\n\n' +
+        'func _ready() -> void:\n' +
+        '\tEventBus.emit_ready()\n',
+    );
+
+    cg = CodeGraph.initSync(tmpDir);
+    await cg.indexAll();
+
+    const eventBusFile = cg.getNodesByKind('file').find((n) => n.filePath.endsWith('event_bus.gd'));
+    const innerPayload = cg.getNodesByKind('class').find((n) => n.name === 'Payload');
+    const busVar = cg.getNodesByKind('variable').find((n) => n.name === 'bus');
+
+    expect(eventBusFile).toBeDefined();
+    expect(innerPayload).toBeDefined();
+    expect(busVar).toBeDefined();
+
+    const busRefs = cg
+      .getOutgoingEdges(busVar!.id)
+      .filter((e) => e.kind === 'references')
+      .map((e) => e.target);
+    expect(busRefs).toContain(eventBusFile!.id);
+    expect(busRefs).not.toContain(innerPayload!.id);
+  });
+
+  it('resolves typed receiver inheritance across extends "res://..." and >10 lines of header docstrings', async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gdscript-'));
+    fs.mkdirSync(path.join(tmpDir, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'project.godot'), 'config_version=5\n');
+
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/blade.gd'),
+      'class_name Blade\n' +
+        'func swing() -> void:\n' +
+        '\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/base_entity.gd'),
+      'class_name BaseEntity\n' +
+        '@export var gear: Blade\n' +
+        'func take_damage(amount: int) -> void:\n' +
+        '\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/enemy.gd'),
+      'class_name Enemy\n' +
+        'extends BaseEntity\n\n' +
+        'func roar() -> void:\n' +
+        '\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/a_decoy.gd'),
+      'class_name ADecoy\n' +
+        'func take_damage(amount: int) -> void:\n' +
+        '\tpass\n' +
+        'func roar() -> void:\n' +
+        '\tpass\n' +
+        'func swing() -> void:\n' +
+        '\tpass\n',
+    );
+    const headerDoc = Array.from({ length: 12 }, (_, i) => `## Header doc line ${i + 1}`).join('\n') + '\n';
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/boss_enemy.gd'),
+      'class_name BossEnemy\n' +
+        headerDoc +
+        'extends "res://scripts/enemy.gd"\n\n' +
+        'func phase_two() -> void:\n' +
+        '\tgear.swing()\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/hero.gd'),
+      'class_name Hero\n' +
+        'extends Node2D\n\n' +
+        'var boss: BossEnemy\n\n' +
+        'func fight() -> void:\n' +
+        '\tboss.take_damage(50)\n' +
+        '\tboss.roar()\n',
+    );
+
+    cg = CodeGraph.initSync(tmpDir);
+    await cg.indexAll();
+
+    const methods = cg.getNodesByKind('method');
+    const baseTakeDamage = methods.find((n) => n.qualifiedName === 'BaseEntity::take_damage');
+    const enemyRoar = methods.find((n) => n.qualifiedName === 'Enemy::roar');
+    const bladeSwing = methods.find((n) => n.qualifiedName === 'Blade::swing');
+    const bossPhaseTwo = methods.find((n) => n.qualifiedName === 'BossEnemy::phase_two');
+    const heroFight = methods.find((n) => n.qualifiedName === 'Hero::fight');
+
+    expect(baseTakeDamage).toBeDefined();
+    expect(enemyRoar).toBeDefined();
+    expect(bladeSwing).toBeDefined();
+    expect(bossPhaseTwo).toBeDefined();
+    expect(heroFight).toBeDefined();
+
+    const heroCalls = cg.getOutgoingEdges(heroFight!.id).filter((e) => e.kind === 'calls').map((e) => e.target);
+    const decoyTakeDamage = methods.find((n) => n.qualifiedName === 'ADecoy::take_damage');
+    const decoyRoar = methods.find((n) => n.qualifiedName === 'ADecoy::roar');
+    const decoySwing = methods.find((n) => n.qualifiedName === 'ADecoy::swing');
+
+    expect(heroCalls).toContain(baseTakeDamage!.id);
+    expect(heroCalls).toContain(enemyRoar!.id);
+    expect(heroCalls).not.toContain(decoyTakeDamage!.id);
+    expect(heroCalls).not.toContain(decoyRoar!.id);
+
+    const bossCalls = cg.getOutgoingEdges(bossPhaseTwo!.id).filter((e) => e.kind === 'calls').map((e) => e.target);
+    expect(bossCalls).toContain(bladeSwing!.id);
+    expect(bossCalls).not.toContain(decoySwing!.id);
+  });
 });

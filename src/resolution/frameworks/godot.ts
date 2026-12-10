@@ -8,48 +8,11 @@
  *   attached `Script` external resource
  */
 
-import * as path from 'path';
 import type { Node } from '../../types';
+import { findGdscriptProjectRoot, resolveGdscriptResPath } from '../import-resolver';
 import type { FrameworkResolver, ResolutionContext, ResolvedRef, UnresolvedRef } from '../types';
 
-const projectRootsByContext = new WeakMap<ResolutionContext, Map<string, string | null>>();
 const autoloadsByContext = new WeakMap<ResolutionContext, Map<string, Map<string, string>>>();
-
-/** Find the nearest enclosing directory containing `project.godot` for a file path. */
-function findGodotProjectRoot(fromFile: string, context: ResolutionContext): string | null {
-  let memo = projectRootsByContext.get(context);
-  if (!memo) {
-    memo = new Map();
-    projectRootsByContext.set(context, memo);
-  }
-  const normalized = fromFile.replace(/\\/g, '/');
-  const startDir = path.posix.dirname(normalized);
-  if (memo.has(startDir)) return memo.get(startDir) ?? null;
-
-  let dir = startDir;
-  let found: string | null = null;
-  while (true) {
-    const marker = dir === '.' || dir === '' ? 'project.godot' : `${dir}/project.godot`;
-    if (context.fileExists(marker)) {
-      found = dir === '.' ? '' : dir;
-      break;
-    }
-    if (dir === '.' || dir === '') break;
-    const parent = path.posix.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  memo.set(startDir, found);
-  return found;
-}
-
-/** Resolve a Godot `res://` path relative to `projectRoot` ('' for repo root). */
-function resolveResPath(resPath: string, projectRoot: string): string | null {
-  if (!resPath.startsWith('res://')) return null;
-  const rel = path.posix.normalize(resPath.slice('res://'.length).replace(/^\/+/, ''));
-  if (!rel || rel === '.' || rel.startsWith('..')) return null;
-  return projectRoot ? `${projectRoot}/${rel}` : rel;
-}
 
 /** Strip matching surrounding single or double quotes from an INI/scene string. */
 function unquote(value: string): string {
@@ -118,7 +81,7 @@ function resolveTscnRootScript(
       const id = (scriptMatch[1] ?? scriptMatch[2])!;
       const resPath = scriptResources.get(id);
       if (!resPath) return null;
-      const resolved = resolveResPath(resPath, projectRoot);
+      const resolved = resolveGdscriptResPath(resPath, projectRoot);
       if (resolved && resolved.toLowerCase().endsWith('.gd') && context.fileExists(resolved)) {
         return resolved;
       }
@@ -167,7 +130,7 @@ function getAutoloadMap(projectRoot: string, context: ResolutionContext): Map<st
     if (!name || !rawValue) continue;
 
     const resourcePath = rawValue.startsWith('*') ? rawValue.slice(1) : rawValue;
-    const targetPath = resolveResPath(resourcePath, projectRoot);
+    const targetPath = resolveGdscriptResPath(resourcePath, projectRoot);
     if (!targetPath) continue;
 
     const lower = targetPath.toLowerCase();
@@ -219,10 +182,14 @@ export const godotResolver: FrameworkResolver = {
     );
   },
 
+  claimsReference(name: string): boolean {
+    return /^[A-Z]\w*$/.test(name);
+  },
+
   resolve(ref: UnresolvedRef, context: ResolutionContext): ResolvedRef | null {
     if (ref.language !== 'gdscript') return null;
 
-    const projectRoot = findGodotProjectRoot(ref.filePath, context);
+    const projectRoot = findGdscriptProjectRoot(ref.filePath, context);
     if (projectRoot === null) return null;
 
     const autoloads = getAutoloadMap(projectRoot, context);
@@ -258,8 +225,8 @@ export const godotResolver: FrameworkResolver = {
 
     const fileNodes = context.getNodesInFile(targetFile);
     const target =
-      fileNodes.find((n) => n.kind === 'class' && n.name === ref.referenceName) ??
-      fileNodes.find((n) => n.kind === 'class') ??
+      fileNodes.find((n) => n.kind === 'class' && !n.qualifiedName.includes('::') && n.isExported && n.name === ref.referenceName) ??
+      fileNodes.find((n) => n.kind === 'class' && !n.qualifiedName.includes('::') && n.isExported) ??
       fileNodes.find((n) => n.kind === 'file');
     if (!target) return null;
 
