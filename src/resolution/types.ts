@@ -556,6 +556,7 @@ export const SUPERTYPE_TARGET_KINDS = new Set<Node['kind']>([
 
 /** Scala singleton objects are values, unlike inheritable Ruby modules. */
 export function isSupertypeTarget(node: Node): boolean {
+  if (node.language === 'gdscript' && node.kind === 'file') return true;
   return SUPERTYPE_TARGET_KINDS.has(node.kind) &&
     !(node.language === 'scala' && node.kind === 'module');
 }

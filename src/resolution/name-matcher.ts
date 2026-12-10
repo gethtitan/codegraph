@@ -211,7 +211,7 @@ const CODE_FAMILY: Record<string, string> = {
   ...LANGUAGE_FAMILY,
   python: 'python', go: 'go', rust: 'rust', php: 'php', ruby: 'ruby', dart: 'dart',
   lua: 'lua', luau: 'lua', r: 'r', erlang: 'erlang', pascal: 'pascal', solidity: 'solidity',
-  nix: 'nix', cobol: 'cobol',
+  nix: 'nix', cobol: 'cobol', gdscript: 'gdscript',
 };
 
 export function crossesCodeBoundary(a: string, b: string): boolean {
@@ -17565,7 +17565,7 @@ function javaOverloadsFitting(overloads: Node[], written: string, ref: Unresolve
 }
 
 /** Languages whose supertypes are written through their enclosing type with a dot: `Outer.Inner`. */
-const DOTTED_SUPERTYPE_LANGUAGES: ReadonlySet<string> = new Set(['java', 'kotlin', 'csharp']);
+const DOTTED_SUPERTYPE_LANGUAGES: ReadonlySet<string> = new Set(['java', 'kotlin', 'csharp', 'gdscript']);
 const DOTTED_SUPERTYPE_KINDS: ReadonlySet<string> = new Set(['class', 'interface', 'struct', 'trait', 'enum']);
 
 /**
