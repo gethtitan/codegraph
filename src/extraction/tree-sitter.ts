@@ -5975,6 +5975,35 @@ export class TreeSitterExtractor {
     const callerId = this.nodeStack[this.nodeStack.length - 1];
     if (!callerId) return;
 
+    // GDScript: `obj.method(args)` / `self.method(args)` parses as `attribute`
+    // containing receiver `identifier`s followed by `attribute_call` nodes.
+    if (this.language === 'gdscript' && node.type === 'attribute') {
+      const segments: string[] = [];
+      for (const child of namedChildrenOf(node)) {
+        if (child.type === 'identifier') {
+          segments.push(getNodeText(child, this.source));
+        } else if (child.type === 'attribute_call') {
+          const methodNode = child.namedChildren.find((c: SyntaxNode) => c.type === 'identifier');
+          if (methodNode) {
+            const methodName = getNodeText(methodNode, this.source);
+            const first = segments[0];
+            const referenceName =
+              segments.length === 0 || (segments.length === 1 && (first === 'self' || first === 'super'))
+                ? methodName
+                : `${segments.join('.')}.${methodName}`;
+            this.unresolvedReferences.push({
+              fromNodeId: callerId,
+              referenceName,
+              referenceKind: 'calls',
+              line: child.startPosition.row + 1,
+              column: child.startPosition.column,
+            });
+          }
+        }
+      }
+      return;
+    }
+
     // CFML `cfinclude(template="x.cfm")` includes a template, as `include
     // "x.cfm";` does (#2651): an import of the file, never a call.
     if (this.language === 'cfscript' && isCfIncludeCall(node, this.source)) {
