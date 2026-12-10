@@ -89,6 +89,7 @@ const EXTENSION_RESOLUTION: Record<string, string[]> = {
   ruby: ['.rb'],
   objc: ['.h', '.m', '.mm'],
   nix: ['.nix', '/default.nix'],
+  gdscript: ['.gd'],
 };
 
 export function isNixPathImportRef(ref: UnresolvedRef): boolean {
@@ -97,6 +98,14 @@ export function isNixPathImportRef(ref: UnresolvedRef): boolean {
     ref.referenceKind === 'imports' &&
     (ref.referenceName.startsWith('./') || ref.referenceName.startsWith('../')) &&
     !/[\s{}()[\];"'<>$]/.test(ref.referenceName)
+  );
+}
+
+export function isGdscriptResourceRef(ref: UnresolvedRef): boolean {
+  return (
+    ref.language === 'gdscript' &&
+    (ref.referenceKind === 'imports' || ref.referenceKind === 'extends') &&
+    (ref.referenceName.startsWith('res://') || ref.referenceName.startsWith('uid://'))
   );
 }
 
@@ -418,11 +427,15 @@ function exportedByName(filePath: string, idx: FileExportIndex, name: string, co
 
 /** Per context: an include path, by language → where the project's include directories find it. */
 const cppIncludeSearches = new WeakMap<ResolutionContext, Map<string, string | null>>();
+const gdscriptProjectRoots = new WeakMap<ResolutionContext, Map<string, string | null>>();
+const gdscriptUidIndexes = new WeakMap<ResolutionContext, Map<string, string[]>>();
 
 /** Drop the per-context memo tables (see ReferenceResolver.clearCaches). */
 export function clearImportResolverMemos(context: ResolutionContext): void {
   importPathMemos.delete(context);
   cppIncludeSearches.delete(context);
+  gdscriptProjectRoots.delete(context);
+  gdscriptUidIndexes.delete(context);
   exportedSymbolMemos.delete(context);
   fileExportIndexes.delete(context);
   luaFileBasenameIndexes.delete(context);
@@ -465,6 +478,10 @@ function resolveImportPathUncached(
     return resolveCobolCopybook(importPath, fromFile, context);
   }
 
+  if (language === 'gdscript') {
+    return resolveGdscriptImportPath(importPath, fromFile, context);
+  }
+
   // Skip external/npm packages — but pass the context so the
   // bare-specifier heuristic can consult the project's tsconfig
   // alias map first (custom prefixes like `@components/*` would
@@ -497,6 +514,85 @@ function resolveImportPathUncached(
   // compile_commands.json or heuristic probing.
   if (language === 'c' || language === 'cpp') {
     return resolveCppIncludePath(importPath, language, context);
+  }
+
+  return null;
+}
+
+/** Find the nearest enclosing directory containing `project.godot` for a file path. */
+function findGdscriptProjectRoot(fromFile: string, context: ResolutionContext): string | null {
+  let memo = gdscriptProjectRoots.get(context);
+  if (!memo) {
+    memo = new Map();
+    gdscriptProjectRoots.set(context, memo);
+  }
+  const normalized = fromFile.replace(/\\/g, '/');
+  const startDir = path.posix.dirname(normalized);
+  const cached = memo.get(startDir);
+  if (cached !== undefined || memo.has(startDir)) return cached ?? null;
+
+  let dir = startDir;
+  let found: string | null = null;
+  while (true) {
+    const marker = dir === '.' || dir === '' ? 'project.godot' : `${dir}/project.godot`;
+    if (context.fileExists(marker)) {
+      found = dir === '.' ? '' : dir;
+      break;
+    }
+    if (dir === '.' || dir === '') break;
+    const parent = path.posix.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  memo.set(startDir, found);
+  return found;
+}
+
+/** Build or return the per-context `uid://...` -> `.gd` file paths index from `*.gd.uid` sidecars. */
+function gdscriptUidIndex(context: ResolutionContext): Map<string, string[]> {
+  let index = gdscriptUidIndexes.get(context);
+  if (index) return index;
+  index = new Map();
+  for (const file of context.getAllFiles()) {
+    if (!file.toLowerCase().endsWith('.gd')) continue;
+    const uidContent = context.readFile(`${file}.uid`);
+    if (!uidContent) continue;
+    const uid = uidContent.trim();
+    if (!uid.startsWith('uid://')) continue;
+    const list = index.get(uid);
+    if (list) list.push(file);
+    else index.set(uid, [file]);
+  }
+  gdscriptUidIndexes.set(context, index);
+  return index;
+}
+
+/** Resolve Godot `res://` and `uid://` Resource Paths to indexed `.gd` files. */
+function resolveGdscriptImportPath(
+  importPath: string,
+  fromFile: string,
+  context: ResolutionContext
+): string | null {
+  if (importPath.startsWith('res://')) {
+    if (!importPath.toLowerCase().endsWith('.gd')) return null;
+    const rel = path.posix.normalize(importPath.slice('res://'.length).replace(/^\/+/, ''));
+    if (!rel || rel === '.' || rel.startsWith('..')) return null;
+    const root = findGdscriptProjectRoot(fromFile, context) ?? '';
+    const candidate = root ? `${root}/${rel}` : rel;
+    return context.fileExists(candidate) ? candidate : null;
+  }
+
+  if (importPath.startsWith('uid://')) {
+    const matches = gdscriptUidIndex(context).get(importPath.trim());
+    if (!matches || matches.length === 0) return null;
+    if (matches.length === 1) return matches[0]!;
+    const root = findGdscriptProjectRoot(fromFile, context);
+    if (root !== null) {
+      const prefix = root ? `${root}/` : '';
+      const inRoot = matches.find((m) => prefix === '' || m.startsWith(prefix));
+      if (inRoot) return inRoot;
+    }
+    return matches[0]!;
   }
 
   return null;
@@ -3764,6 +3860,23 @@ export function resolveViaImport(
   if ((ref.language === 'lua' || ref.language === 'luau') && ref.referenceKind === 'imports') {
     const luaResult = resolveLuaRequire(ref, context);
     if (luaResult) return luaResult;
+  }
+
+  if (isGdscriptResourceRef(ref)) {
+    const resolvedPath = resolveImportPath(ref.referenceName, ref.filePath, 'gdscript', context);
+    if (resolvedPath) {
+      const nodes = context.getNodesInFile(resolvedPath);
+      if (ref.referenceKind === 'imports') {
+        const fileNode = nodes.find((n) => n.kind === 'file');
+        if (fileNode) return { original: ref, targetNodeId: fileNode.id, confidence: 0.95, resolvedBy: 'import' };
+      } else {
+        const target =
+          nodes.find((n) => n.kind === 'class' && !n.qualifiedName.includes('::')) ??
+          nodes.find((n) => n.kind === 'file');
+        if (target) return { original: ref, targetNodeId: target.id, confidence: 0.95, resolvedBy: 'import' };
+      }
+    }
+    return null;
   }
 
   // Whole-module / namespace imports → link the importing file to the module

@@ -32,6 +32,7 @@ import {
   isDartTypeName, pushDartTypeAliasRefs, pushDartTypeRefs,
 } from './languages/dart';
 import { cfmlConstructedComponent, cfmlCreatedComponent, isCfIncludeCall } from './languages/cfscript';
+import { emitGdscriptExtendsRefs } from './languages/gdscript';
 import { LiquidExtractor } from './liquid-extractor';
 import { RazorExtractor } from './razor-extractor';
 import { SvelteExtractor } from './svelte-extractor';
@@ -8324,6 +8325,10 @@ export class TreeSitterExtractor {
         this.extractImport(node);
       }
 
+      if (this.language === 'gdscript' && nodeType === 'call') {
+        if (this.extractor!.visitNode?.(node, this.makeExtractorContext())) return;
+      }
+
       if (this.extractor!.callTypes.includes(nodeType)) {
         this.extractCall(node);
       } else if (INSTANTIATION_KINDS.has(nodeType) || this.isVbnetConstructorShapedArrayCreation(node)) {
@@ -8916,6 +8921,11 @@ export class TreeSitterExtractor {
             });
           }
         }
+      }
+
+      if (this.language === 'gdscript' && child.type === 'extends_statement') {
+        const fileNodeId = this.nodeStack[0] ?? classId;
+        emitGdscriptExtendsRefs(child, classId, fileNodeId, this.source, (ref) => this.unresolvedReferences.push(ref));
       }
 
       // VB.NET: `Inherits Base` / `Implements IFoo, IBar(Of T)` are STATEMENTS
