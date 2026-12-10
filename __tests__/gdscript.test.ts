@@ -591,4 +591,109 @@ describe('GDScript Resource Path imports and extends resolution', () => {
     expect(cg.getOutgoingEdges(hero!.id).filter((e) => e.kind === 'extends')).toEqual([]);
     expect(cg.getOutgoingEdges(anonBaseFile!.id).filter((e) => e.kind === 'extends')).toEqual([]);
   });
+
+  it('resolves direct .gd-backed [autoload] singletons in project.godot', async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gdscript-'));
+    fs.mkdirSync(path.join(tmpDir, 'autoload'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'scripts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, 'project.godot'),
+      'config_version=5\n\n' +
+        '[autoload]\n\n' +
+        'EventBus="*res://autoload/event_bus.gd"\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'autoload/event_bus.gd'),
+      'extends Node\n\n' +
+        'signal scored(amount: int)\n\n' +
+        'func broadcast(event_name: String) -> void:\n' +
+        '\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/player.gd'),
+      'extends Node2D\n\n' +
+        'func die() -> void:\n' +
+        '\tEventBus.broadcast("player_died")\n',
+    );
+
+    cg = CodeGraph.initSync(tmpDir);
+    await cg.indexAll();
+
+    const dieFn = cg.getNodesByKind('function').find((n) => n.name === 'die');
+    const broadcastFn = cg.getNodesByKind('function').find((n) => n.name === 'broadcast');
+    expect(dieFn).toBeDefined();
+    expect(broadcastFn).toBeDefined();
+
+    const dieCallees = cg
+      .getOutgoingEdges(dieFn!.id)
+      .filter((e) => e.kind === 'calls')
+      .map((e) => e.target);
+    expect(dieCallees).toContain(broadcastFn!.id);
+  });
+
+  it('resolves .tscn-backed [autoload] singletons via root node script and skips scenes without a root script', async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gdscript-'));
+    fs.mkdirSync(path.join(tmpDir, 'autoload'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'scripts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, 'project.godot'),
+      'config_version=5\n\n' +
+        '[autoload]\n\n' +
+        'GameManager="*res://autoload/game_manager.tscn"\n' +
+        'AudioStub="*res://autoload/audio_stub.tscn"\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'autoload/game_manager.gd'),
+      'class_name GameManagerScript\n' +
+        'extends Node\n\n' +
+        'func start_game() -> void:\n' +
+        '\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'autoload/game_manager.tscn'),
+      '[gd_scene load_steps=2 format=3 uid="uid://gm_scene"]\n\n' +
+        '[ext_resource type="Script" uid="uid://gm_script" path="res://autoload/game_manager.gd" id="1_gm"]\n\n' +
+        '[node name="GameManager" type="Node"]\n' +
+        'script = ExtResource("1_gm")\n',
+    );
+    // Scene without a root script (only a child node has a script) must be skipped gracefully.
+    fs.writeFileSync(
+      path.join(tmpDir, 'autoload/child_only.gd'),
+      'extends Node\n\n' +
+        'func play_sfx() -> void:\n' +
+        '\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'autoload/audio_stub.tscn'),
+      '[gd_scene load_steps=2 format=3]\n\n' +
+        '[ext_resource type="Script" path="res://autoload/child_only.gd" id="1_child"]\n\n' +
+        '[node name="AudioStub" type="Node"]\n\n' +
+        '[node name="ChildPlayer" type="AudioStreamPlayer" parent="."]\n' +
+        'script = ExtResource("1_child")\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/main_menu.gd'),
+      'extends Control\n\n' +
+        'func _on_play_pressed() -> void:\n' +
+        '\tGameManager.start_game()\n' +
+        '\tAudioStub.play_sfx()\n',
+    );
+
+    cg = CodeGraph.initSync(tmpDir);
+    await cg.indexAll();
+
+    const onPlayFn = cg.getNodesByKind('function').find((n) => n.name === '_on_play_pressed');
+    const startGameMethod = cg.getNodesByKind('method').find((n) => n.name === 'start_game');
+    const playSfxFn = cg.getNodesByKind('function').find((n) => n.name === 'play_sfx');
+    expect(onPlayFn).toBeDefined();
+    expect(startGameMethod).toBeDefined();
+    expect(playSfxFn).toBeDefined();
+
+    const callees = cg
+      .getOutgoingEdges(onPlayFn!.id)
+      .filter((e) => e.kind === 'calls')
+      .map((e) => e.target);
+    expect(callees).toContain(startGameMethod!.id);
+    expect(callees).not.toContain(playSfxFn!.id);
+  });
 });
