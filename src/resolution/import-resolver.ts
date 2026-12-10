@@ -520,7 +520,7 @@ function resolveImportPathUncached(
 }
 
 /** Find the nearest enclosing directory containing `project.godot` for a file path. */
-function findGdscriptProjectRoot(fromFile: string, context: ResolutionContext): string | null {
+export function findGdscriptProjectRoot(fromFile: string, context: ResolutionContext): string | null {
   let memo = gdscriptProjectRoots.get(context);
   if (!memo) {
     memo = new Map();
@@ -567,6 +567,14 @@ function gdscriptUidIndex(context: ResolutionContext): Map<string, string[]> {
   return index;
 }
 
+/** Resolve a Godot `res://` path relative to `projectRoot` ('' for repo root). */
+export function resolveGdscriptResPath(resPath: string, projectRoot: string): string | null {
+  if (!resPath.startsWith('res://')) return null;
+  const rel = path.posix.normalize(resPath.slice('res://'.length).replace(/^\/+/, ''));
+  if (!rel || rel === '.' || rel.startsWith('..')) return null;
+  return projectRoot ? `${projectRoot}/${rel}` : rel;
+}
+
 /** Resolve Godot `res://` and `uid://` Resource Paths to indexed `.gd` files. */
 function resolveGdscriptImportPath(
   importPath: string,
@@ -575,11 +583,9 @@ function resolveGdscriptImportPath(
 ): string | null {
   if (importPath.startsWith('res://')) {
     if (!importPath.toLowerCase().endsWith('.gd')) return null;
-    const rel = path.posix.normalize(importPath.slice('res://'.length).replace(/^\/+/, ''));
-    if (!rel || rel === '.' || rel.startsWith('..')) return null;
     const root = findGdscriptProjectRoot(fromFile, context) ?? '';
-    const candidate = root ? `${root}/${rel}` : rel;
-    return context.fileExists(candidate) ? candidate : null;
+    const candidate = resolveGdscriptResPath(importPath, root);
+    return candidate && context.fileExists(candidate) ? candidate : null;
   }
 
   if (importPath.startsWith('uid://')) {
