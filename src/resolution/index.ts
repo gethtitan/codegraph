@@ -31,6 +31,7 @@ import { isLexicalBindingOfJsThisCall } from './name-matcher';
 import { isCppDeclaredTypeRef, isCppSupertypeRef, matchCppDeclaredType, matchCppSupertype, clearCppSupertypeMemos } from './cpp-supertypes';
 import { gateSwiftTypeTarget, clearSwiftTypeVisibility, swiftExtendedConformances } from './swift-type-visibility';
 import { clearDartLibraryMemos } from './dart-libraries';
+import { clearGodotAutoloadMemos, godotConfigDigestText } from './frameworks/godot';
 import { clearVbnetReceiverMemos, isVbMemberRead, isVbPathCall, matchVbMemberRead, matchVbPathCall } from './vbnet-receivers';
 import {
   clearPascalScopeMemos, gatePascalCall, isPascalInheritedCall, isPascalParenlessRef, isPascalSystemCall, matchPascalHelperCall,
@@ -380,6 +381,7 @@ function moduleConfigDigest(abs: string, projectRoot: string): string {
     : file === 'Cargo.toml' ? cargoManifestDigestText(abs)
     : file === 'compile_commands.json' ? (readCompileDbIncludeDirs(abs, projectRoot) ?? []).join('\n')
     : file === 'package.json' ? packageJsonMainOf(abs)
+    : (file === 'project.godot' || file.toLowerCase().endsWith('.tscn')) ? godotConfigDigestText(abs)
     : aliasConfigFields(abs) ?? '';
   return createHash('sha256').update(read).digest('hex').slice(0, 16);
 }
@@ -442,6 +444,7 @@ export function moduleConfigLanguages(changed: readonly string[]): Set<Language>
     else if (rel === PROJECT_CONFIG_FILENAME) languages.add('php');
     else if (/(?:^|\/)Cargo\.toml$/.test(rel)) languages.add('rust');
     else if (/(?:^|\/)compile_commands\.json$/.test(rel)) for (const language of ['c', 'cpp'] as const) languages.add(language);
+    else if (/(?:^|\/)project\.godot$|\.tscn$/i.test(rel)) languages.add('gdscript');
     else for (const language of ESM_IMPORT_LANGUAGES) languages.add(language);
   }
   return languages;
@@ -914,6 +917,7 @@ export class ReferenceResolver {
       clearAmbientModuleMemos(this.context);
       clearPythonOverloadMemos(this.context);
       clearDeclaredDependencies(this.context);
+      clearGodotAutoloadMemos(this.context);
     }
   }
 

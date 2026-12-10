@@ -11,22 +11,24 @@ import * as os from 'os';
 import { CodeGraph } from '../src';
 import { initGrammars, loadAllGrammars } from '../src/extraction/grammars';
 import { extractFromSource } from '../src/extraction/tree-sitter';
+import { grammarFor, highlightLines, isHighlightable } from '../src/ui-server/highlight';
+
+let tmpDir: string | undefined;
+let cg: CodeGraph | undefined;
 
 beforeAll(async () => {
   await initGrammars();
   await loadAllGrammars();
 });
 
-describe('GDScript minimal extraction', () => {
-  let tmpDir: string | undefined;
-  let cg: CodeGraph | undefined;
+afterEach(() => {
+  cg?.close();
+  cg = undefined;
+  if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+  tmpDir = undefined;
+});
 
-  afterEach(() => {
-    cg?.close();
-    cg = undefined;
-    if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
-    tmpDir = undefined;
-  });
+describe('GDScript minimal extraction', () => {
 
   it('detects .gd files as gdscript automatically and attaches Anonymous Script functions directly to the file node', async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gdscript-'));
@@ -351,15 +353,6 @@ describe('GDScript minimal extraction', () => {
 });
 
 describe('GDScript Resource Path imports and extends resolution', () => {
-  let tmpDir: string | undefined;
-  let cg: CodeGraph | undefined;
-
-  afterEach(() => {
-    cg?.close();
-    cg = undefined;
-    if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
-    tmpDir = undefined;
-  });
 
   it('resolves literal preload("res://...") and load("res://...") .gd scripts relative to the nearest enclosing project.godot', async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gdscript-'));
@@ -699,15 +692,6 @@ describe('GDScript Resource Path imports and extends resolution', () => {
 });
 
 describe('GDScript global Script Class and typed receiver resolution', () => {
-  let tmpDir: string | undefined;
-  let cg: CodeGraph | undefined;
-
-  afterEach(() => {
-    cg?.close();
-    cg = undefined;
-    if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
-    tmpDir = undefined;
-  });
 
   it('resolves global Script Class names and typed receiver method calls (local, member, param, inherited) while rejecting decoys', async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gdscript-'));
@@ -1030,5 +1014,154 @@ describe('GDScript global Script Class and typed receiver resolution', () => {
     const bossCalls = cg.getOutgoingEdges(bossPhaseTwo!.id).filter((e) => e.kind === 'calls').map((e) => e.target);
     expect(bossCalls).toContain(bladeSwing!.id);
     expect(bossCalls).not.toContain(decoySwing!.id);
+  });
+
+  it('resolves inherited typed receiver members in Anonymous Scripts and inherited methods on Anonymous Script autoloads', async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gdscript-'));
+    fs.mkdirSync(path.join(tmpDir, 'autoload'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'scripts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, 'project.godot'),
+      'config_version=5\n\n[autoload]\nEventBus="*res://autoload/event_bus.gd"\ngame_state="*res://autoload/game_state.gd"\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/blade.gd'),
+      'class_name Blade\nfunc swing() -> void:\n\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/decoy.gd'),
+      'class_name ADecoy\nfunc swing() -> void:\n\tpass\nfunc broadcast() -> void:\n\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/base_bus.gd'),
+      'class_name BaseBus\nextends Node\nfunc broadcast() -> void:\n\tpass\n',
+    );
+    // Anonymous Script autoload extending a Script Class.
+    fs.writeFileSync(
+      path.join(tmpDir, 'autoload/event_bus.gd'),
+      'extends BaseBus\n',
+    );
+    // Lowercase autoload singleton.
+    fs.writeFileSync(
+      path.join(tmpDir, 'autoload/game_state.gd'),
+      'extends Node\nfunc reset_score() -> void:\n\tpass\n',
+    );
+    // Anonymous Script base declaring a typed member.
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/anon_base.gd'),
+      'extends Node\nvar gear: Blade\n',
+    );
+    // Anonymous Script child inheriting `gear: Blade`, calling inherited autoload method, and referencing lowercase autoload.
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/anon_child.gd'),
+      'extends "res://scripts/anon_base.gd"\n\n' +
+        'var state: game_state\n\n' +
+        'func act() -> void:\n' +
+        '\tgear.swing()\n' +
+        '\tEventBus.broadcast()\n' +
+        '\tgame_state.reset_score()\n',
+    );
+
+    cg = CodeGraph.initSync(tmpDir);
+    await cg.indexAll();
+
+    const bladeSwing = cg.getNodesByKind('method').find((n) => n.qualifiedName === 'Blade::swing');
+    const decoySwing = cg.getNodesByKind('method').find((n) => n.qualifiedName === 'ADecoy::swing');
+    const baseBroadcast = cg.getNodesByKind('method').find((n) => n.qualifiedName === 'BaseBus::broadcast');
+    const decoyBroadcast = cg.getNodesByKind('method').find((n) => n.qualifiedName === 'ADecoy::broadcast');
+    const resetScore = cg.getNodesByKind('function').find((n) => n.name === 'reset_score');
+    const gameStateFile = cg.getNodesByKind('file').find((n) => n.filePath.endsWith('game_state.gd'));
+    const actFn = cg.getNodesByKind('function').find((n) => n.name === 'act');
+    const stateVar = cg.getNodesByKind('variable').find((n) => n.name === 'state');
+
+    expect(bladeSwing).toBeDefined();
+    expect(baseBroadcast).toBeDefined();
+    expect(resetScore).toBeDefined();
+    expect(gameStateFile).toBeDefined();
+    expect(actFn).toBeDefined();
+    expect(stateVar).toBeDefined();
+
+    const actCalls = cg.getOutgoingEdges(actFn!.id).filter((e) => e.kind === 'calls').map((e) => e.target);
+    expect(actCalls).toContain(bladeSwing!.id);
+    expect(actCalls).not.toContain(decoySwing!.id);
+    expect(actCalls).toContain(baseBroadcast!.id);
+    expect(actCalls).not.toContain(decoyBroadcast!.id);
+    expect(actCalls).toContain(resetScore!.id);
+
+    const stateRefs = cg.getOutgoingEdges(stateVar!.id).map((e) => e.target);
+    expect(stateRefs).toContain(gameStateFile!.id);
+  });
+
+  it('invalidates cached project.godot autoload mappings across incremental sync', async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gdscript-'));
+    fs.mkdirSync(path.join(tmpDir, 'autoload'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'scripts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, 'project.godot'),
+      'config_version=5\n\n[autoload]\nEventBus="*res://autoload/bus_v1.gd"\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'autoload/bus_v1.gd'),
+      'extends Node\nfunc emit_event() -> void:\n\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'autoload/bus_v2.gd'),
+      'extends Node\nfunc emit_event() -> void:\n\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/caller.gd'),
+      'extends Node\nfunc trigger() -> void:\n\tEventBus.emit_event()\n',
+    );
+
+    cg = CodeGraph.initSync(tmpDir);
+    await cg.indexAll();
+
+    const v1Emit = cg.getNodesByKind('function').find((n) => n.filePath.endsWith('bus_v1.gd') && n.name === 'emit_event');
+    const v2Emit = cg.getNodesByKind('function').find((n) => n.filePath.endsWith('bus_v2.gd') && n.name === 'emit_event');
+    const triggerFn = cg.getNodesByKind('function').find((n) => n.name === 'trigger');
+    expect(v1Emit).toBeDefined();
+    expect(v2Emit).toBeDefined();
+    expect(triggerFn).toBeDefined();
+
+    let calls = cg.getOutgoingEdges(triggerFn!.id).filter((e) => e.kind === 'calls').map((e) => e.target);
+    expect(calls).toContain(v1Emit!.id);
+    expect(calls).not.toContain(v2Emit!.id);
+
+    // Retarget the autoload in project.godot and sync using the same CodeGraph instance.
+    const projectGodotPath = path.join(tmpDir, 'project.godot');
+    fs.writeFileSync(
+      projectGodotPath,
+      'config_version=5\n\n[autoload]\nEventBus="*res://autoload/bus_v2.gd"\n',
+    );
+    const bumped = new Date(Date.now() + 2000);
+    fs.utimesSync(projectGodotPath, bumped, bumped);
+    await cg.sync();
+
+    const triggerAfter = cg.getNodesByKind('function').find((n) => n.name === 'trigger');
+    calls = cg.getOutgoingEdges(triggerAfter!.id).filter((e) => e.kind === 'calls').map((e) => e.target);
+    expect(calls).toContain(v2Emit!.id);
+    expect(calls).not.toContain(v1Emit!.id);
+  });
+
+  it('reuses the vendored GDScript WASM grammar for codegraph ui syntax highlighting', async () => {
+    expect(grammarFor('gdscript')).toBe('gdscript');
+    expect(isHighlightable('gdscript')).toBe(true);
+
+    const lines = [
+      'class_name Player',
+      'extends CharacterBody2D',
+      '## Player health',
+      '@export var hp: int = 100',
+      'func take_damage(amount: int) -> void:',
+      '\thp -= amount',
+    ];
+
+    const result = await highlightLines(lines, { language: 'gdscript' });
+    expect(result.engine).toBe('tree-sitter');
+    expect(result.lines.length).toBe(6);
+    expect(result.classes.length).toBeGreaterThan(0);
+    // At least one classified token should carry a non-plain syntax class.
+    const hasStyledToken = result.lines.some((line) => line.some(([, clsIdx]) => clsIdx > 0));
+    expect(hasStyledToken).toBe(true);
   });
 });

@@ -17,6 +17,7 @@ import { resolveWorkspaceImport, workspaceImportTargets, type WorkspaceImportTar
 import { blankStringContents, stripCommentsForRegex, templateLiteralTextAt } from './strip-comments';
 import { makeLineAt } from './synth-utils';
 import { dartDirectiveFile } from './dart-libraries';
+import { clearGdscriptMemos, findGdscriptFileNode, findTopLevelGdscriptClass, resolveGdscriptImportPath } from './gdscript';
 import { ambientModuleDeclares, declaringFileAnswers, findAmbientModuleExport, findAmbientModuleFile, inBlock, isDeclarationFile, isInModuleBlock, namespaceBlocks, type NamespaceBlock } from './ambient-modules';
 import { isTestFile } from '../search/query-utils';
 import { moduleReferenceKeys, moduleTail } from '../db/reference-tail';
@@ -427,15 +428,12 @@ function exportedByName(filePath: string, idx: FileExportIndex, name: string, co
 
 /** Per context: an include path, by language → where the project's include directories find it. */
 const cppIncludeSearches = new WeakMap<ResolutionContext, Map<string, string | null>>();
-const gdscriptProjectRoots = new WeakMap<ResolutionContext, Map<string, string | null>>();
-const gdscriptUidIndexes = new WeakMap<ResolutionContext, Map<string, string[]>>();
 
 /** Drop the per-context memo tables (see ReferenceResolver.clearCaches). */
 export function clearImportResolverMemos(context: ResolutionContext): void {
   importPathMemos.delete(context);
   cppIncludeSearches.delete(context);
-  gdscriptProjectRoots.delete(context);
-  gdscriptUidIndexes.delete(context);
+  clearGdscriptMemos(context);
   exportedSymbolMemos.delete(context);
   fileExportIndexes.delete(context);
   luaFileBasenameIndexes.delete(context);
@@ -514,91 +512,6 @@ function resolveImportPathUncached(
   // compile_commands.json or heuristic probing.
   if (language === 'c' || language === 'cpp') {
     return resolveCppIncludePath(importPath, language, context);
-  }
-
-  return null;
-}
-
-/** Find the nearest enclosing directory containing `project.godot` for a file path. */
-export function findGdscriptProjectRoot(fromFile: string, context: ResolutionContext): string | null {
-  let memo = gdscriptProjectRoots.get(context);
-  if (!memo) {
-    memo = new Map();
-    gdscriptProjectRoots.set(context, memo);
-  }
-  const normalized = fromFile.replace(/\\/g, '/');
-  const startDir = path.posix.dirname(normalized);
-  const cached = memo.get(startDir);
-  if (cached !== undefined || memo.has(startDir)) return cached ?? null;
-
-  let dir = startDir;
-  let found: string | null = null;
-  while (true) {
-    const marker = dir === '.' || dir === '' ? 'project.godot' : `${dir}/project.godot`;
-    if (context.fileExists(marker)) {
-      found = dir === '.' ? '' : dir;
-      break;
-    }
-    if (dir === '.' || dir === '') break;
-    const parent = path.posix.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  memo.set(startDir, found);
-  return found;
-}
-
-/** Build or return the per-context `uid://...` -> `.gd` file paths index from `*.gd.uid` sidecars. */
-function gdscriptUidIndex(context: ResolutionContext): Map<string, string[]> {
-  let index = gdscriptUidIndexes.get(context);
-  if (index) return index;
-  index = new Map();
-  for (const file of context.getAllFiles()) {
-    if (!file.toLowerCase().endsWith('.gd')) continue;
-    const uidContent = context.readFile(`${file}.uid`);
-    if (!uidContent) continue;
-    const uid = uidContent.trim();
-    if (!uid.startsWith('uid://')) continue;
-    const list = index.get(uid);
-    if (list) list.push(file);
-    else index.set(uid, [file]);
-  }
-  gdscriptUidIndexes.set(context, index);
-  return index;
-}
-
-/** Resolve a Godot `res://` path relative to `projectRoot` ('' for repo root). */
-export function resolveGdscriptResPath(resPath: string, projectRoot: string): string | null {
-  if (!resPath.startsWith('res://')) return null;
-  const rel = path.posix.normalize(resPath.slice('res://'.length).replace(/^\/+/, ''));
-  if (!rel || rel === '.' || rel.startsWith('..')) return null;
-  return projectRoot ? `${projectRoot}/${rel}` : rel;
-}
-
-/** Resolve Godot `res://` and `uid://` Resource Paths to indexed `.gd` files. */
-function resolveGdscriptImportPath(
-  importPath: string,
-  fromFile: string,
-  context: ResolutionContext
-): string | null {
-  if (importPath.startsWith('res://')) {
-    if (!importPath.toLowerCase().endsWith('.gd')) return null;
-    const root = findGdscriptProjectRoot(fromFile, context) ?? '';
-    const candidate = resolveGdscriptResPath(importPath, root);
-    return candidate && context.fileExists(candidate) ? candidate : null;
-  }
-
-  if (importPath.startsWith('uid://')) {
-    const matches = gdscriptUidIndex(context).get(importPath.trim());
-    if (!matches || matches.length === 0) return null;
-    if (matches.length === 1) return matches[0]!;
-    const root = findGdscriptProjectRoot(fromFile, context);
-    if (root !== null) {
-      const prefix = root ? `${root}/` : '';
-      const inRoot = matches.find((m) => prefix === '' || m.startsWith(prefix));
-      if (inRoot) return inRoot;
-    }
-    return matches[0]!;
   }
 
   return null;
@@ -3871,16 +3784,11 @@ export function resolveViaImport(
   if (isGdscriptResourceRef(ref)) {
     const resolvedPath = resolveImportPath(ref.referenceName, ref.filePath, 'gdscript', context);
     if (resolvedPath) {
-      const nodes = context.getNodesInFile(resolvedPath);
-      if (ref.referenceKind === 'imports') {
-        const fileNode = nodes.find((n) => n.kind === 'file');
-        if (fileNode) return { original: ref, targetNodeId: fileNode.id, confidence: 0.95, resolvedBy: 'import' };
-      } else {
-        const target =
-          nodes.find((n) => n.kind === 'class' && !n.qualifiedName.includes('::')) ??
-          nodes.find((n) => n.kind === 'file');
-        if (target) return { original: ref, targetNodeId: target.id, confidence: 0.95, resolvedBy: 'import' };
-      }
+      const target =
+        ref.referenceKind === 'imports'
+          ? findGdscriptFileNode(resolvedPath, context)
+          : findTopLevelGdscriptClass(resolvedPath, context) ?? findGdscriptFileNode(resolvedPath, context);
+      if (target) return { original: ref, targetNodeId: target.id, confidence: 0.95, resolvedBy: 'import' };
     }
     return null;
   }

@@ -32,6 +32,7 @@ import { getCargoWorkspaceCrateMap, parsePackageName, parseTargetPaths, parseWor
 import { blankRustCode, readRustScopes, rustBindingAt, rustBindsNameAt, rustInnerBlockAt, rustBoundsOf, rustFnAt, rustImplAt, splitRustTopLevel, type RustBinding, type RustClosureCallee, type RustPatternSite, type RustScopes } from './rust-scopes';
 import { lineAt, linesOf } from './synth-utils';
 import { nodesAroundLine, nodesNamed, nodesAroundLineIn, nodesNamedIn } from './nodes-around';
+import { findTopLevelGdscriptClass, resolveGdscriptFileSupertype } from './gdscript';
 /**
  * Ceiling on how many same-named definitions a FUZZY name-match strategy will
  * score. A name defined more times than this is "ubiquitous" — a method/symbol
@@ -25666,8 +25667,27 @@ function inferMemberReceiverType(receiver: string, ref: UnresolvedRef, context: 
       const topMember = nodesNamedIn(inFile, name).find(
         (n) => (n.kind === 'variable' || n.kind === 'constant') && n.name === name && !n.qualifiedName.includes('::'),
       );
-      if (!topMember) return null;
-      const found = extractGdscriptMemberType(topMember.signature);
+      let found = extractGdscriptMemberType(topMember?.signature);
+      if (!found) {
+        const visited = new Set<string>([ref.filePath]);
+        let currentFile: string | null = ref.filePath;
+        for (let depth = 0; currentFile && depth < 16; depth++) {
+          const superNode = resolveGdscriptFileSupertype(currentFile, context);
+          if (!superNode) break;
+          if (superNode.kind === 'class') {
+            found = memberTypeThroughHierarchy(superNode, name, context);
+            break;
+          }
+          if (visited.has(superNode.filePath)) break;
+          visited.add(superNode.filePath);
+          const inheritedMember = nodesNamed(context, superNode.filePath, name).find(
+            (n) => (n.kind === 'variable' || n.kind === 'constant') && n.name === name && !n.qualifiedName.includes('::'),
+          );
+          found = extractGdscriptMemberType(inheritedMember?.signature);
+          if (found) break;
+          currentFile = superNode.filePath;
+        }
+      }
       if (!found) return null;
       return fn && !receiver.startsWith('self.') && bindsNameItself(fn, name, context) ? null : found;
     }
@@ -25883,8 +25903,7 @@ function readDeclaredSupertypes(cls: Node, context: ResolutionContext): string[]
         if (pathMatch?.[2]) {
           const targetFile = context.resolveModuleFile?.(pathMatch[2], cls.filePath, 'gdscript');
           if (targetFile) {
-            const exported = context.getExportedNodesInFile?.(targetFile) ?? context.getNodesInFile(targetFile);
-            const targetClass = exported.find((n) => n.kind === 'class' && !n.qualifiedName.includes('::') && n.isExported);
+            const targetClass = findTopLevelGdscriptClass(targetFile, context);
             if (targetClass) return [targetClass.name];
           }
           return [];

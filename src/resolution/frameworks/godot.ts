@@ -8,11 +8,52 @@
  *   attached `Script` external resource
  */
 
+import * as fs from 'fs';
 import type { Node } from '../../types';
-import { findGdscriptProjectRoot, resolveGdscriptResPath } from '../import-resolver';
+import {
+  findGdscriptFileNode,
+  findGdscriptProjectRoot,
+  findTopLevelGdscriptClass,
+  resolveGdscriptFileSupertype,
+  resolveGdscriptResPath,
+} from '../gdscript';
 import type { FrameworkResolver, ResolutionContext, ResolvedRef, UnresolvedRef } from '../types';
 
 const autoloadsByContext = new WeakMap<ResolutionContext, Map<string, Map<string, string>>>();
+const MAX_INHERITANCE_DEPTH = 16;
+
+/** Drop the per-context autoload memo table (invoked from ReferenceResolver.clearCaches). */
+export function clearGodotAutoloadMemos(context: ResolutionContext): void {
+  autoloadsByContext.delete(context);
+}
+
+/**
+ * Digest text for `moduleConfigDigest`: only the `[autoload]` section of
+ * `project.godot` (or the root-script header of an autoload `.tscn`), so
+ * unrelated editor settings don't trigger GDScript re-resolution.
+ */
+export function godotConfigDigestText(absPath: string): string {
+  try {
+    const content = fs.readFileSync(absPath, 'utf-8');
+    if (absPath.toLowerCase().endsWith('.tscn')) {
+      return content.split(/\r?\n/).slice(0, 64).join('\n');
+    }
+    const out: string[] = [];
+    let inAutoload = false;
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith(';') || line.startsWith('#')) continue;
+      if (line.startsWith('[')) {
+        inAutoload = line === '[autoload]';
+        continue;
+      }
+      if (inAutoload) out.push(line);
+    }
+    return out.join('\n');
+  } catch {
+    return '';
+  }
+}
 
 /** Strip matching surrounding single or double quotes from an INI/scene string. */
 function unquote(value: string): string {
@@ -183,7 +224,7 @@ export const godotResolver: FrameworkResolver = {
   },
 
   claimsReference(name: string): boolean {
-    return /^[A-Z]\w*$/.test(name);
+    return /^[A-Za-z_]\w*$/.test(name);
   },
 
   resolve(ref: UnresolvedRef, context: ResolutionContext): ResolvedRef | null {
@@ -204,11 +245,24 @@ export const godotResolver: FrameworkResolver = {
 
       const lastDot = rest.lastIndexOf('.');
       const memberName = lastDot >= 0 ? rest.slice(lastDot + 1) : rest;
-      const candidates = context.getNodesInFileNamed
-        ? context.getNodesInFileNamed(targetFile, memberName)
-        : context.getNodesInFile(targetFile).filter((n) => n.name === memberName);
 
-      const target = pickMemberNode(candidates, rest, ref.referenceKind);
+      const visited = new Set<string>();
+      let currentFile: string | null = targetFile;
+      let target: Node | null = null;
+      for (let depth = 0; currentFile && depth < MAX_INHERITANCE_DEPTH; depth++) {
+        if (visited.has(currentFile)) break;
+        visited.add(currentFile);
+
+        const candidates = context.getNodesInFileNamed
+          ? context.getNodesInFileNamed(currentFile, memberName)
+          : context.getNodesInFile(currentFile).filter((n) => n.name === memberName);
+
+        target = pickMemberNode(candidates, rest, ref.referenceKind);
+        if (target) break;
+
+        const superNode = resolveGdscriptFileSupertype(currentFile, context);
+        currentFile = superNode?.filePath ?? null;
+      }
       if (!target) return null;
 
       return {
@@ -223,11 +277,9 @@ export const godotResolver: FrameworkResolver = {
     const targetFile = autoloads.get(ref.referenceName);
     if (!targetFile) return null;
 
-    const fileNodes = context.getNodesInFile(targetFile);
     const target =
-      fileNodes.find((n) => n.kind === 'class' && !n.qualifiedName.includes('::') && n.isExported && n.name === ref.referenceName) ??
-      fileNodes.find((n) => n.kind === 'class' && !n.qualifiedName.includes('::') && n.isExported) ??
-      fileNodes.find((n) => n.kind === 'file');
+      findTopLevelGdscriptClass(targetFile, context, ref.referenceName) ??
+      findGdscriptFileNode(targetFile, context);
     if (!target) return null;
 
     return {
