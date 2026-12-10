@@ -10,6 +10,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { CodeGraph } from '../src';
 import { initGrammars, loadAllGrammars } from '../src/extraction/grammars';
+import { extractFromSource } from '../src/extraction/tree-sitter';
 
 beforeAll(async () => {
   await initGrammars();
@@ -203,6 +204,149 @@ describe('GDScript minimal extraction', () => {
       .map((e) => e.target);
     expect(readyCallees).toContain(computeStep!.id);
     expect(readyCallees).toContain(setupArena!.id);
+  });
+
+  it('extracts Signal declarations as property members with signal signature and clean ## docstrings', async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gdscript-'));
+    fs.mkdirSync(path.join(tmpDir, 'scripts'));
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/signals.gd'),
+      'class_name HealthComponent\n\n' +
+        '## Emitted when health changes.\n' +
+        'signal health_changed(new_value: int)\n\n' +
+        'signal depleted\n',
+    );
+
+    cg = CodeGraph.initSync(tmpDir);
+    await cg.indexAll();
+
+    const props = cg.getNodesByKind('property');
+    const healthChanged = props.find((n) => n.name === 'health_changed');
+    expect(healthChanged).toBeDefined();
+    expect(healthChanged?.qualifiedName).toBe('HealthComponent::health_changed');
+    expect(healthChanged?.signature).toBe('signal health_changed(new_value: int)');
+    expect(healthChanged?.docstring).toBe('Emitted when health changes.');
+
+    const depleted = props.find((n) => n.name === 'depleted');
+    expect(depleted).toBeDefined();
+    expect(depleted?.signature).toBe('signal depleted');
+  });
+
+  it('extracts enum declarations and enum_member nodes', async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gdscript-'));
+    fs.mkdirSync(path.join(tmpDir, 'scripts'));
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/state_machine.gd'),
+      'class_name StateMachine\n\n' +
+        'const DEFAULT_MODE := 0\n\n' +
+        '## Current lifecycle state of the entity.\n' +
+        'enum State { IDLE, ACTIVE }\n\n' +
+        'enum Mode { FAST = DEFAULT_MODE, SLOW = 1 }\n',
+    );
+
+    cg = CodeGraph.initSync(tmpDir);
+    await cg.indexAll();
+
+    const enums = cg.getNodesByKind('enum');
+    const stateEnum = enums.find((n) => n.name === 'State');
+    expect(stateEnum).toBeDefined();
+    expect(stateEnum?.qualifiedName).toBe('StateMachine::State');
+    expect(stateEnum?.docstring).toBe('Current lifecycle state of the entity.');
+
+    const modeEnum = enums.find((n) => n.name === 'Mode');
+    expect(modeEnum).toBeDefined();
+
+    const members = cg.getNodesByKind('enum_member');
+    const memberNames = members.map((m) => m.name);
+    expect(memberNames).toContain('IDLE');
+    expect(memberNames).toContain('ACTIVE');
+    expect(memberNames).toContain('FAST');
+    expect(memberNames).toContain('SLOW');
+    // Right-hand side identifier in `FAST = DEFAULT_MODE` must NOT become an enum_member.
+    expect(memberNames).not.toContain('DEFAULT_MODE');
+
+    const idle = members.find((m) => m.name === 'IDLE');
+    expect(idle?.qualifiedName).toBe('StateMachine::State::IDLE');
+  });
+
+  it('extracts const, var, @export var, @onready var with type annotations, decorators, and ## doc comments above annotations', async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gdscript-'));
+    fs.mkdirSync(path.join(tmpDir, 'scripts'));
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/entity_members.gd'),
+      'class_name EntityMembers\n\n' +
+        'const MAX_HEALTH: int = 100\n\n' +
+        '## Maximum entity health.\n' +
+        '@export var max_health: int = MAX_HEALTH\n\n' +
+        '## Cached child node reference.\n' +
+        '@onready var sprite_node: Node = get_node_or_null("Sprite2D")\n\n' +
+        '## Movement speed.\n' +
+        '@export_range(0, 10)\n' +
+        '@onready var speed: float = 5.0\n\n' +
+        'var current_health: int = MAX_HEALTH\n\n' +
+        '## Synchronizes entity state over the network.\n' +
+        '@rpc("any_peer")\n' +
+        'func sync_state(new_state: int) -> void:\n' +
+        '\tcurrent_health = new_state\n',
+    );
+
+    cg = CodeGraph.initSync(tmpDir);
+    await cg.indexAll();
+
+    const constants = cg.getNodesByKind('constant');
+    const maxHealthConst = constants.find((n) => n.name === 'MAX_HEALTH');
+    expect(maxHealthConst).toBeDefined();
+    expect(maxHealthConst?.qualifiedName).toBe('EntityMembers::MAX_HEALTH');
+    expect(maxHealthConst?.signature).toContain(': int');
+
+    const vars = cg.getNodesByKind('variable');
+    const maxHealthVar = vars.find((n) => n.name === 'max_health');
+    expect(maxHealthVar).toBeDefined();
+    expect(maxHealthVar?.signature).toContain(': int');
+    expect(maxHealthVar?.decorators).toContain('export');
+    expect(maxHealthVar?.docstring).toBe('Maximum entity health.');
+
+    const spriteNode = vars.find((n) => n.name === 'sprite_node');
+    expect(spriteNode).toBeDefined();
+    expect(spriteNode?.signature).toContain(': Node');
+    expect(spriteNode?.decorators).toContain('onready');
+    expect(spriteNode?.docstring).toBe('Cached child node reference.');
+
+    const speedVar = vars.find((n) => n.name === 'speed');
+    expect(speedVar).toBeDefined();
+    expect(speedVar?.signature).toContain(': float');
+    expect(speedVar?.decorators).toEqual(expect.arrayContaining(['export_range', 'onready']));
+    expect(speedVar?.docstring).toBe('Movement speed.');
+
+    const currentHealth = vars.find((n) => n.name === 'current_health');
+    expect(currentHealth).toBeDefined();
+    expect(currentHealth?.signature).toContain(': int');
+
+    const syncState = cg.getNodesByKind('method').find((n) => n.name === 'sync_state');
+    expect(syncState).toBeDefined();
+    expect(syncState?.decorators).toContain('rpc');
+    expect(syncState?.docstring).toBe('Synchronizes entity state over the network.');
+  });
+
+  it('preserves receiver and method info on attribute calls (obj.method(), self.method()) for downstream resolution', async () => {
+    const code =
+      'extends Node\n\n' +
+      'func _ready() -> void:\n' +
+      '\tvar enemy: Enemy = null\n' +
+      '\tenemy.take_damage(10)\n' +
+      '\tself.setup_arena()\n' +
+      '\tBaseEntity.InnerHelper.new()\n\n' +
+      'func setup_arena() -> void:\n' +
+      '\tpass\n';
+
+    const extracted = extractFromSource('scripts/main.gd', code);
+    const callRefs = extracted.unresolvedReferences
+      .filter((r) => r.referenceKind === 'calls')
+      .map((r) => r.referenceName);
+
+    expect(callRefs).toContain('enemy.take_damage');
+    expect(callRefs).toContain('setup_arena');
+    expect(callRefs).toContain('BaseEntity.InnerHelper.new');
   });
 });
 

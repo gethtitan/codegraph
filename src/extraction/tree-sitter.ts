@@ -3344,8 +3344,10 @@ export class TreeSitterExtractor {
    * Handles multi-case declarations (Swift: `case put, delete`) and single-case patterns.
    */
   private extractEnumMembers(node: SyntaxNode): Node | null {
-    // Try field-based name first (e.g. Rust enum_variant has a 'name' field)
-    const nameNode = getChildByField(node, 'name');
+    // Try field-based name first (e.g. Rust enum_variant has a 'name' field; GDScript enumerator has 'left')
+    const nameNode =
+      getChildByField(node, 'name') ??
+      (node.type === 'enumerator' ? getChildByField(node, 'left') : null);
     if (nameNode) {
       return this.createNode('enum_member', getNodeText(nameNode, this.source), node);
     }
