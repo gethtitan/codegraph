@@ -592,3 +592,187 @@ describe('GDScript Resource Path imports and extends resolution', () => {
     expect(cg.getOutgoingEdges(anonBaseFile!.id).filter((e) => e.kind === 'extends')).toEqual([]);
   });
 });
+
+describe('GDScript global Script Class and typed receiver resolution', () => {
+  let tmpDir: string | undefined;
+  let cg: CodeGraph | undefined;
+
+  afterEach(() => {
+    cg?.close();
+    cg = undefined;
+    if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+    tmpDir = undefined;
+  });
+
+  it('resolves global Script Class names and typed receiver method calls (local, member, param, inherited) while rejecting decoys', async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gdscript-'));
+    fs.mkdirSync(path.join(tmpDir, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'project.godot'), 'config_version=5\n');
+
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/base_entity.gd'),
+      'class_name BaseEntity\n' +
+        'extends Node2D\n\n' +
+        'func take_damage(amount: int) -> void:\n' +
+        '\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/enemy.gd'),
+      'class_name Enemy\n' +
+        'extends BaseEntity\n\n' +
+        'static func spawn_count() -> int:\n' +
+        '\treturn 1\n\n' +
+        'func attack() -> void:\n' +
+        '\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/decoy.gd'),
+      'class_name Decoy\n' +
+        'extends Node2D\n\n' +
+        'func take_damage(amount: int) -> void:\n' +
+        '\tpass\n\n' +
+        'func attack() -> void:\n' +
+        '\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/player.gd'),
+      'class_name Player\n' +
+        'extends Node2D\n\n' +
+        'var target: Enemy\n\n' +
+        'func strike_param(e: Enemy) -> void:\n' +
+        '\te.take_damage(10)\n' +
+        '\te.attack()\n\n' +
+        'func strike_member() -> void:\n' +
+        '\ttarget.take_damage(5)\n\n' +
+        'func strike_local() -> void:\n' +
+        '\tvar local_enemy: Enemy = Enemy.new()\n' +
+        '\tlocal_enemy.attack()\n' +
+        '\tEnemy.spawn_count()\n',
+    );
+
+    cg = CodeGraph.initSync(tmpDir);
+    await cg.indexAll();
+
+    const classes = cg.getNodesByKind('class');
+    const methods = cg.getNodesByKind('method');
+
+    const enemyClass = classes.find((n) => n.name === 'Enemy');
+    const baseTakeDamage = methods.find((n) => n.qualifiedName === 'BaseEntity::take_damage');
+    const enemyAttack = methods.find((n) => n.qualifiedName === 'Enemy::attack');
+    const enemySpawnCount = methods.find((n) => n.qualifiedName === 'Enemy::spawn_count');
+    const decoyTakeDamage = methods.find((n) => n.qualifiedName === 'Decoy::take_damage');
+    const decoyAttack = methods.find((n) => n.qualifiedName === 'Decoy::attack');
+
+    const strikeParam = methods.find((n) => n.qualifiedName === 'Player::strike_param');
+    const strikeMember = methods.find((n) => n.qualifiedName === 'Player::strike_member');
+    const strikeLocal = methods.find((n) => n.qualifiedName === 'Player::strike_local');
+
+    expect(enemyClass).toBeDefined();
+    expect(baseTakeDamage).toBeDefined();
+    expect(enemyAttack).toBeDefined();
+    expect(enemySpawnCount).toBeDefined();
+    expect(decoyTakeDamage).toBeDefined();
+    expect(decoyAttack).toBeDefined();
+    expect(strikeParam).toBeDefined();
+    expect(strikeMember).toBeDefined();
+    expect(strikeLocal).toBeDefined();
+
+    // Global Script Class type reference from member variable without preload/import
+    const targetVar = cg.getNodesByKind('variable').find((n) => n.name === 'target');
+    expect(targetVar).toBeDefined();
+    expect(
+      cg.getOutgoingEdges(targetVar!.id).filter((e) => e.kind === 'references').map((e) => e.target),
+    ).toContain(enemyClass!.id);
+
+    // Typed parameter: e.take_damage() -> BaseEntity::take_damage (inherited) and e.attack() -> Enemy::attack
+    const paramCalls = cg.getOutgoingEdges(strikeParam!.id).filter((e) => e.kind === 'calls').map((e) => e.target);
+    expect(paramCalls).toContain(baseTakeDamage!.id);
+    expect(paramCalls).toContain(enemyAttack!.id);
+    expect(paramCalls).not.toContain(decoyTakeDamage!.id);
+    expect(paramCalls).not.toContain(decoyAttack!.id);
+
+    // Typed class member: target.take_damage() -> BaseEntity::take_damage (inherited), NOT Decoy
+    const memberCalls = cg.getOutgoingEdges(strikeMember!.id).filter((e) => e.kind === 'calls').map((e) => e.target);
+    expect(memberCalls).toContain(baseTakeDamage!.id);
+    expect(memberCalls).not.toContain(decoyTakeDamage!.id);
+
+    // Typed local variable + static call on global Script Class
+    const localCalls = cg.getOutgoingEdges(strikeLocal!.id).filter((e) => e.kind === 'calls').map((e) => e.target);
+    expect(localCalls).toContain(enemyAttack!.id);
+    expect(localCalls).toContain(enemySpawnCount!.id);
+    expect(localCalls).not.toContain(decoyAttack!.id);
+  });
+
+  it('resolves inherited members and Anonymous Script typed receivers, and never links missing methods to unique-named decoys', async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gdscript-'));
+    fs.mkdirSync(path.join(tmpDir, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'project.godot'), 'config_version=5\n');
+
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/weapon.gd'),
+      'class_name Weapon\n' +
+        'func swing() -> void:\n' +
+        '\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/base_entity.gd'),
+      'class_name BaseEntity\n' +
+        '@export var weapon: Weapon\n' +
+        'func take_damage(amount: int) -> void:\n' +
+        '\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/enemy.gd'),
+      'class_name Enemy\n' +
+        'extends BaseEntity\n\n' +
+        'func swing_weapon() -> void:\n' +
+        '\tweapon.swing()\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/decoy.gd'),
+      'class_name Decoy\n' +
+        'func decoy_only() -> void:\n' +
+        '\tpass\n' +
+        'func swing() -> void:\n' +
+        '\tpass\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/anon_caller.gd'),
+      'extends Node\n\n' +
+        'var target: Enemy\n\n' +
+        'func run(e: Enemy) -> void:\n' +
+        '\ttarget.take_damage(1)\n' +
+        '\ttarget.decoy_only()\n' +
+        '\te.decoy_only()\n' +
+        '\tEnemy.decoy_only()\n',
+    );
+
+    cg = CodeGraph.initSync(tmpDir);
+    await cg.indexAll();
+
+    const methods = cg.getNodesByKind('method');
+    const weaponSwing = methods.find((n) => n.qualifiedName === 'Weapon::swing');
+    const enemySwingWeapon = methods.find((n) => n.qualifiedName === 'Enemy::swing_weapon');
+    const baseTakeDamage = methods.find((n) => n.qualifiedName === 'BaseEntity::take_damage');
+    const decoyOnly = methods.find((n) => n.qualifiedName === 'Decoy::decoy_only');
+    const decoySwing = methods.find((n) => n.qualifiedName === 'Decoy::swing');
+    const anonRun = cg.getNodesByKind('function').find((n) => n.name === 'run');
+
+    expect(weaponSwing).toBeDefined();
+    expect(enemySwingWeapon).toBeDefined();
+    expect(baseTakeDamage).toBeDefined();
+    expect(decoyOnly).toBeDefined();
+    expect(decoySwing).toBeDefined();
+    expect(anonRun).toBeDefined();
+
+    // Inherited member variable: Enemy.swing_weapon() -> weapon.swing() -> Weapon::swing
+    const enemyCalls = cg.getOutgoingEdges(enemySwingWeapon!.id).filter((e) => e.kind === 'calls').map((e) => e.target);
+    expect(enemyCalls).toContain(weaponSwing!.id);
+    expect(enemyCalls).not.toContain(decoySwing!.id);
+
+    // Anonymous Script member + param: resolves BaseEntity::take_damage, never Decoy::decoy_only
+    const anonCalls = cg.getOutgoingEdges(anonRun!.id).filter((e) => e.kind === 'calls').map((e) => e.target);
+    expect(anonCalls).toContain(baseTakeDamage!.id);
+    expect(anonCalls).not.toContain(decoyOnly!.id);
+  });
+});

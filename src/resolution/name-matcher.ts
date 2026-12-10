@@ -25549,6 +25549,12 @@ function buildLocalReceiverTypePatterns(language: Language, r: string): RegExp[]
         // (#1125). Mirrors Java/C#.
         new RegExp(`\\b([A-Z][\\w.]*)\\s+${r}\\b\\s*[=;,)]`), // Logger lg = ...  / param
       ];
+    case 'gdscript':
+      return [
+        new RegExp(`\\b${r}\\b\\s*:=\\s*([A-Z][\\w.]*)\\.new\\b`), // var lg := Logger.new()
+        new RegExp(`\\b${r}\\b\\s*=\\s*([A-Z][\\w.]*)\\.new\\b`), // lg = Logger.new()
+        new RegExp(`\\b${r}\\b\\s*:\\s*([A-Z][\\w.]*)`), // var lg: Logger / func f(lg: Logger)
+      ];
     case 'php':
       return [
         new RegExp(`\\$?${r}\\b\\s*=\\s*new\\s+([A-Za-z_\\\\][\\w\\\\]*)`), // $lg = new Logger()
@@ -25619,7 +25625,7 @@ function buildLocalReceiverTypePatterns(language: Language, r: string): RegExp[]
 }
 
 /** Languages whose fields and properties declare their type where the class declares them. */
-const MEMBER_TYPED_LANGUAGES: ReadonlySet<string> = new Set(['csharp', 'java', 'kotlin', 'swift']);
+const MEMBER_TYPED_LANGUAGES: ReadonlySet<string> = new Set(['csharp', 'java', 'kotlin', 'swift', 'gdscript']);
 const MEMBER_CLASS_KINDS: ReadonlySet<string> = new Set(['class', 'struct', 'interface', 'enum', 'record']);
 const MEMBER_TYPE_MEMO = new WeakMap<ResolutionContext, Map<string, string | null>>();
 /** Words that can stand where a declaration's type does without being one. */
@@ -25655,7 +25661,20 @@ function inferMemberReceiverType(receiver: string, ref: UnresolvedRef, context: 
   });
   const cls = ref.line >= 0 ? classes[ref.line] : undefined;
   const fn = ref.line >= 0 ? functions[ref.line] : undefined;
-  if (!cls) return null;
+  if (!cls) {
+    if (ref.language === 'gdscript') {
+      const topMember = inFile.find(
+        (n) => (n.kind === 'variable' || n.kind === 'constant') && n.name === name && !n.qualifiedName.includes('::'),
+      );
+      if (!topMember) return null;
+      const m = /^:\s*([A-Z][\w.]*)|^([A-Z][\w.]*)\.new\b/.exec(topMember.signature ?? '');
+      const rawType = m?.[1] ?? m?.[2];
+      const found = rawType ? normalizeInferredTypeName(rawType) : null;
+      if (!found) return null;
+      return fn && !receiver.startsWith('self.') && bindsNameItself(fn, name, context) ? null : found;
+    }
+    return null;
+  }
   let found = memberTypeThroughHierarchy(cls, name, context);
   // A Kotlin object expression's code sees the class it is written in, as
   // inferJavaFieldReceiverType walks; its `this` is the object.
@@ -25673,6 +25692,7 @@ function inferMemberReceiverType(receiver: string, ref: UnresolvedRef, context: 
   // A lambda parameter, `var` local, `out` variable or `foreach` binding in
   // the calling method shadows the field, and the local inference that ran
   // first cannot type those.
+  if (ref.language === 'gdscript' && receiver.startsWith('self.')) return found;
   return fn && bindsNameItself(fn, name, context) ? null : found;
 }
 
@@ -25689,7 +25709,9 @@ function bindsNameItself(fn: Node, name: string, context: ResolutionContext): bo
   const lines = context.getFileLines?.(fn.filePath) ?? context.readFile(fn.filePath)?.split(/\r?\n/) ?? [];
   const body = lines.slice(fn.startLine - 1, fn.endLine).join('\n');
   const r = escapeRegExp(name);
-  const binds = new RegExp(`\\b(?:var|val|let|out\\s+[\\w.<>?]+|foreach\\s*\\(\\s*[\\w.<>?,\\s]+?)\\s+${r}\\b|\\bfor\\s*\\([^;)]*\\s${r}\\s*:|\\b${r}\\s*=>|[(,]\\s*${r}\\s*(?:,[^()]*)?\\)\\s*=>|\\b${r}\\s*(?:,[^{}]*)?->`).test(body);
+  const binds =
+    new RegExp(`\\b(?:var|val|let|out\\s+[\\w.<>?]+|foreach\\s*\\(\\s*[\\w.<>?,\\s]+?)\\s+${r}\\b|\\bfor\\s*\\([^;)]*\\s${r}\\s*:|\\b${r}\\s*=>|[(,]\\s*${r}\\s*(?:,[^()]*)?\\)\\s*=>|\\b${r}\\s*(?:,[^{}]*)?->`).test(body) ||
+    (fn.language === 'gdscript' && new RegExp(`^\\s*func\\s+\\w+\\s*\\([^)]*\\b${r}\\b`, 'm').test(body));
   memo.set(key, binds);
   return binds;
 }
@@ -25743,7 +25765,8 @@ function memberTypeThroughHierarchy(cls: Node, name: string, context: Resolution
       result = bound === undefined ? found : bound ?? 'object';
       break;
     }
-    for (const sup of classHeadSupertypes(type, context)) {
+    const supers = type.language === 'gdscript' ? declaredSupertypes(type, context) : classHeadSupertypes(type, context);
+    for (const sup of supers) {
       if (seen.size + queued.size >= 8) break;
       const given = headTypeArguments(type, sup, context).map((a) => args.get(a) ?? a);
       for (const decl of context.getNodesByName(sup)) {
@@ -25845,6 +25868,14 @@ function readDeclaredSupertypes(cls: Node, context: ResolutionContext): string[]
     case 'php': return names(/\bextends\s+([\w.\\]+)/.exec(head)?.[1]);
     case 'typescript': case 'tsx': case 'javascript': case 'jsx':
       return names(/\bextends\s+([\w.\\]+)/.exec(tsClassHead(lines, cls))?.[1]);
+    case 'gdscript': {
+      const headLines = lines.slice(cls.startLine - 1, cls.startLine + 10);
+      for (const line of headLines) {
+        const m = /^\s*extends\s+([A-Za-z_][\w.]*)/.exec(line);
+        if (m?.[1]) return [m[1].split('.').pop()!];
+      }
+      return [];
+    }
     default: return [];
   }
 }
@@ -26396,6 +26427,20 @@ function classMemberType(cls: Node, name: string, context: ResolutionContext): s
   }
   const key = `${cls.id}|${name}`;
   if (memo.has(key)) return memo.get(key)!;
+  if (cls.language === 'gdscript') {
+    const member = context.getNodesInFile(cls.filePath).find(
+      (n) =>
+        n.language === 'gdscript' &&
+        (n.kind === 'variable' || n.kind === 'constant') &&
+        n.name === name &&
+        n.qualifiedName === `${cls.qualifiedName}::${name}`,
+    );
+    const m = /^:\s*([A-Z][\w.]*)|^([A-Z][\w.]*)\.new\b/.exec(member?.signature ?? '');
+    const rawType = m?.[1] ?? m?.[2];
+    const gdFound = rawType ? normalizeInferredTypeName(rawType) : null;
+    memo.set(key, gdFound);
+    return gdFound;
+  }
   const r = escapeRegExp(name);
   const pattern = cls.language === 'kotlin' || cls.language === 'swift'
     ? new RegExp(`\\b(?:val|var|let)\\s+${r}\\s*:\\s*([A-Z][\\w.]*)`)
@@ -30187,6 +30232,9 @@ function matchMethodCallOn(
       // (Only a type name — `java.util.List`, not a call chain like Python's
       // `Device.objects.create(…)` the initializer pattern also captures.)
       if (isUndeclaredTypeName(inferredType.split('.').pop()!, ref, context)) return null;
+      // GDScript typed receiver: never fall through to Strategy 1/2/3 decoys when
+      // the declared type (or its resolved supertypes) lacks the method.
+      if (ref.language === 'gdscript') return null;
       // A type read in another file had no such method: the guesses below
       // answer instead, and what they stand in for was read in that file.
       if (typedFrom && typedFrom.length > 0) read.from = typedFrom;
@@ -30492,6 +30540,9 @@ function matchMethodCallOn(
     return null;
   });
   if (strat1) return strat1;
+  if (ref.language === 'gdscript' && context.getNodesByName(objectOrClass!).some((n) => n.language === 'gdscript' && isMethodOwnerKind(n))) {
+    return null;
+  }
   // A C++ call through a project class template's specialization written
   // with its arguments, fmt's `formatter<std::tm, Char>::format(…)`, is a
   // member of that specialization: when the template's members gave none, a
