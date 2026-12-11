@@ -55,15 +55,28 @@ function gdscriptUidIndex(context: ResolutionContext): Map<string, string[]> {
   let index = gdscriptUidIndexes.get(context);
   if (index) return index;
   index = new Map();
-  for (const file of context.getAllFiles()) {
-    if (!file.toLowerCase().endsWith('.gd')) continue;
-    const uidContent = context.readFile(`${file}.uid`);
-    if (!uidContent) continue;
-    const uid = uidContent.trim();
-    if (!uid.startsWith('uid://')) continue;
-    const list = index.get(uid);
+  const addUid = (uid: string, file: string): void => {
+    if (!uid.startsWith('uid://')) return;
+    const list = index!.get(uid);
     if (list) list.push(file);
-    else index.set(uid, [file]);
+    else index!.set(uid, [file]);
+  };
+  for (const file of context.getAllFiles()) {
+    const lower = file.toLowerCase();
+    if (!lower.endsWith('.gd') && !lower.endsWith('.tscn') && !lower.endsWith('.tres')) continue;
+    const uidContent = context.readFile(`${file}.uid`);
+    if (uidContent) {
+      addUid(uidContent.trim(), file);
+      continue;
+    }
+    if (lower.endsWith('.tscn') || lower.endsWith('.tres')) {
+      const content = context.readFile(file);
+      if (!content) continue;
+      const newlineIdx = content.indexOf('\n');
+      const header = newlineIdx >= 0 ? content.slice(0, newlineIdx) : content;
+      const uidMatch = header.match(/\buid\s*=\s*"([^"]+)"/);
+      if (uidMatch?.[1]) addUid(uidMatch[1], file);
+    }
   }
   gdscriptUidIndexes.set(context, index);
   return index;
@@ -84,7 +97,8 @@ export function resolveGdscriptImportPath(
   context: ResolutionContext
 ): string | null {
   if (importPath.startsWith('res://')) {
-    if (!importPath.toLowerCase().endsWith('.gd')) return null;
+    const lower = importPath.toLowerCase();
+    if (!lower.endsWith('.gd') && !lower.endsWith('.tscn') && !lower.endsWith('.tres')) return null;
     const root = findGdscriptProjectRoot(fromFile, context) ?? '';
     const candidate = resolveGdscriptResPath(importPath, root);
     return candidate && context.fileExists(candidate) ? candidate : null;

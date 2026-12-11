@@ -38,6 +38,7 @@ import { RazorExtractor } from './razor-extractor';
 import { SvelteExtractor } from './svelte-extractor';
 import { AstroExtractor } from './astro-extractor';
 import { DfmExtractor } from './dfm-extractor';
+import { GodotSceneExtractor } from './godot-scene-extractor';
 import { PASCAL_SYSTEM_NAMES } from './languages/pascal-system';
 import { VueExtractor } from './vue-extractor';
 import { MyBatisExtractor } from './mybatis-extractor';
@@ -11126,6 +11127,14 @@ export function extractFromSource(
     // DfmExtractor otherwise, the reference and the fallback when the kernel
     // defers. It never reaches the Pascal walker.
     result = tryKernelExtract(filePath, source, 'pascal') ?? new DfmExtractor(filePath, source).extract();
+  } else if (
+    detectedLanguage === 'gdscript' &&
+    (fileExtension === '.tscn' || fileExtension === '.tres')
+  ) {
+    result = new GodotSceneExtractor(filePath, source, fileExtension).extract();
+  } else if (detectedLanguage === 'unknown' && fileExtension === '.tres') {
+    // Pure engine-asset `.tres` skipped completely (ADR-0003).
+    result = { nodes: [], edges: [], unresolvedReferences: [], errors: [], durationMs: 0 };
   } else {
     // An Objective-C++ file's C++ is read with the C++ grammar and the rest
     // with the Objective-C one (objcpp-extractor.ts); null when it has no C++
