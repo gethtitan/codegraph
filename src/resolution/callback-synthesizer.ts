@@ -51,6 +51,7 @@ import { cppSpecializationArguments, crossesCodeBoundary, goRefQualification, is
 import { goStdlibMethods } from './go-stdlib-methods';
 import { overrideFilter } from './override-parameters';
 import { declaredComponent, exportedComponent, lazyValueModules, wrappedComponentName } from './frameworks/react';
+import { godotSceneConnectionEdges } from './frameworks/godot';
 import { jsxCode } from './jsx-code';
 import { isTestPath } from '../search/query-utils';
 import { withoutLongRuns } from '../file-limits';
@@ -5314,6 +5315,7 @@ export function hasSynthesisPattern(filePath: string, source: string): boolean {
   // These passes consume declarations/layouts as well as dispatch sites. A
   // header or markup edit can change a channel whose endpoints live elsewhere.
   if (/\.(?:vue|svelte|dfm|fmx|nix|xml)$/.test(filePath)) return true;
+  if (/\.tscn$/i.test(filePath)) return true;
   // A Next proxy and the routes its matcher covers are joined by path and config, not by any line of code.
   if (NEXT_PROXY_FILE.test(filePath) || nextRouteForFile(filePath) !== null) return true;
   if (/\.(?:c|h|cc|cpp|cxx|hpp|hh|hxx|cppm|ipp|inl|tcc|def|inc|tbl)$/i.test(filePath) &&
@@ -5445,6 +5447,7 @@ export const SYNTH_PASSES: SynthPassDef[] = [
   { name: 'svelteKitPageEdges', gate: (has) => has('svelte'), run: (_q, c, y) => svelteKitPageComponentEdges(c, y) },
   { name: 'svelteKitLinkEdges', gate: (has) => has('svelte'), run: (_q, c, y) => svelteKitLinkEdges(c, y) },
   { name: 'nixOptionEdges', gate: (has) => has('nix'), run: (q, _c, y) => nixOptionPathEdges(q, y) },
+  { name: 'godotSceneConnections', gate: (has) => has('gdscript'), run: (_q, c, y) => godotSceneConnectionEdges(c, y) },
 ];
 
 /**
