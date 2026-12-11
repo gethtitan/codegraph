@@ -120,8 +120,17 @@ function isInLineComment(content: string, idx: number): boolean {
 }
 
 /**
+ * True when the character immediately preceding a matched chain indicates a
+ * node-path (`$`, `%`, `/`), string literal, call/index result, or longer dot chain
+ * whose leading identifier is not a standalone receiver variable/class.
+ */
+function isBrokenReceiverPrefix(ch: string): boolean {
+  return ch === '$' || ch === '%' || ch === '/' || ch === '"' || ch === "'" || ch === ')' || ch === ']' || ch === '.';
+}
+
+/**
  * Split a dotted chain like `EventBus.score_changed` or `sig` into receiver expression and signal name.
- * Returns `receiverExpr = null` when preceded by `$`, `%`, quotes, `)`, or `]` (e.g. `$Button.pressed`).
+ * Returns `receiverExpr = null` when preceded by `$`, `%`, `/`, quotes, `)`, or `]` (e.g. `$Player/Hitbox.died`).
  */
 function splitReceiverAndSignal(
   content: string,
@@ -129,7 +138,7 @@ function splitReceiverAndSignal(
   chain: string,
 ): { receiverExpr: string | null; signalName: string } {
   const prev = matchIndex > 0 ? content[matchIndex - 1]! : '';
-  const brokenPrefix = prev === '$' || prev === '%' || prev === '"' || prev === "'" || prev === ')' || prev === ']' || prev === '.';
+  const brokenPrefix = isBrokenReceiverPrefix(prev);
   const dotIdx = chain.lastIndexOf('.');
   if (dotIdx < 0) {
     return { receiverExpr: brokenPrefix ? null : 'self', signalName: chain };
@@ -188,6 +197,7 @@ function collectProjectSignals(ctx: ResolutionContext): SignalIndex {
 class SignalResolverEnv {
   private readonly identities = new Map<string, ReceiverIdentity>();
   private readonly classFiles = new Map<string, string | null>();
+  private readonly fileMemberNodes = new Map<string, Map<string, Node>>();
 
   constructor(
     private readonly ctx: ResolutionContext,
@@ -249,14 +259,26 @@ class SignalResolverEnv {
     const directFile = this.resolveTypeNameToFile(rootName, file);
     if (directFile) return this.identityForFile(directFile);
 
-    const memberNode = nodesInFile.find(
-      (n) => (n.kind === 'variable' || n.kind === 'constant') && n.name === rootName,
-    );
+    const memberNode = this.getMemberNode(file, nodesInFile, rootName);
     const memberType = extractTypeFromSignature(memberNode?.signature) ?? extractLocalOrParamType(content, fn, rootName);
     if (!memberType) return null;
 
     const typedFile = this.resolveTypeNameToFile(memberType, file);
     return typedFile ? this.identityForFile(typedFile) : null;
+  }
+
+  private getMemberNode(file: string, nodesInFile: readonly Node[], name: string): Node | undefined {
+    let byName = this.fileMemberNodes.get(file);
+    if (!byName) {
+      byName = new Map();
+      for (const n of nodesInFile) {
+        if ((n.kind === 'variable' || n.kind === 'constant') && !byName.has(n.name)) {
+          byName.set(n.name, n);
+        }
+      }
+      this.fileMemberNodes.set(file, byName);
+    }
+    return byName.get(name);
   }
 
   resolveHandler(
@@ -423,7 +445,7 @@ export async function godotSignalEdges(
       while ((m = LEGACY_EMIT_RE.exec(content))) {
         if (isInLineComment(content, m.index)) continue;
         const prev = m.index > 0 ? content[m.index - 1]! : '';
-        const broken = prev === '$' || prev === '%' || prev === '"' || prev === "'" || prev === ')' || prev === ']' || prev === '.';
+        const broken = isBrokenReceiverPrefix(prev);
         const receiverExpr = m[1] ? (broken ? null : m[1]) : (broken ? null : 'self');
         recordEmit(m.index, receiverExpr, m[2]!);
       }
@@ -444,7 +466,7 @@ export async function godotSignalEdges(
       while ((m = LEGACY_CONNECT_RE.exec(content))) {
         if (isInLineComment(content, m.index)) continue;
         const prev = m.index > 0 ? content[m.index - 1]! : '';
-        const broken = prev === '$' || prev === '%' || prev === '"' || prev === "'" || prev === ')' || prev === ']' || prev === '.';
+        const broken = isBrokenReceiverPrefix(prev);
         const receiverExpr = m[1] ? (broken ? null : m[1]) : (broken ? null : 'self');
         const signalName = m[2]!;
         const targetExpr = m[3] ?? m[5] ?? m[7];

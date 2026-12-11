@@ -327,4 +327,39 @@ describe('GDScript v2 incremental sync()', () => {
     expect(synced.edges.some((e) => e.includes('old_listener.gd'))).toBe(false);
     expect(synced).toEqual(fresh);
   }, 60_000);
+
+  it('refreshes Scene Connection edges when a handler method is added to a handler-only .gd script during sync()', async () => {
+    const { synced, fresh } = await syncAndCompare(
+      {
+        'project.godot': '[application]\nconfig/name="SyncHandlerOnly"\n',
+        'scripts/ui.gd': [
+          '# handler script initially missing _on_button_pressed',
+          '',
+        ].join('\n'),
+        'scenes/menu.tscn': [
+          '[gd_scene load_steps=2 format=3]',
+          '[ext_resource type="Script" path="res://scripts/ui.gd" id="1_ui"]',
+          '[node name="Menu" type="Control"]',
+          'script = ExtResource("1_ui")',
+          '[node name="PlayButton" type="Button" parent="."]',
+          '[connection signal="pressed" from="PlayButton" to="." method="_on_button_pressed"]',
+          '',
+        ].join('\n'),
+      },
+      {
+        'scripts/ui.gd': [
+          'func _on_button_pressed() -> void:',
+          '\tpass',
+          '',
+        ].join('\n'),
+      }
+    );
+
+    expect(
+      synced.edges.some(
+        (e) => e.includes('calls') && e.includes('menu.tscn') && e.includes('ui.gd:_on_button_pressed')
+      )
+    ).toBe(true);
+    expect(synced).toEqual(fresh);
+  }, 60_000);
 });
