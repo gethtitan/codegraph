@@ -60,6 +60,7 @@ export function describeSynthesizedHop(edge: Edge | null | undefined): Synthesiz
     case 'event-emitter':
       return hop(`event ${quoted(m.event, 'an event')}`);
     case 'godot-signal':
+    case 'godot-scene-connection':
       return hop(`signal ${quoted(m.signal ?? m.event, 'a signal')}`);
     case 'tauri-command':
       return hop(`Tauri command ${quoted(m.command, 'a command')}`, " — the frontend's invoke onto its Rust handler");

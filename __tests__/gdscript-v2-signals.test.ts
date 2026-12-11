@@ -364,4 +364,50 @@ describe('GDScript v2 Signal dynamic dispatch synthesis', () => {
     expect(refsAfter.some((e) => e.target === onQuitAfter!.id)).toBe(true);
     expect(refsAfter.some((e) => e.target === onPlayAfter!.id)).toBe(false);
   });
+
+  it('treats multi-segment $Node/Path receivers as broken/untyped so unique-signal fallback works even when a matching class exists', async () => {
+    tmpDir = createProject({
+      'project.godot': '[application]\nconfig/name="NodePathSignalTest"\n',
+      'scripts/hitbox.gd': [
+        'class_name Hitbox',
+        'extends Area2D',
+      ].join('\n'),
+      'scripts/boss.gd': [
+        'extends Node',
+        '',
+        'signal died',
+        '',
+        'func die() -> void:',
+        '\tdied.emit()',
+      ].join('\n'),
+      'scripts/level.gd': [
+        'extends Node',
+        '',
+        'func _ready() -> void:',
+        '\t$Player/Hitbox.died.connect(_on_died)',
+        '',
+        'func _on_died() -> void:',
+        '\tpass',
+      ].join('\n'),
+    });
+
+    cg = CodeGraph.initSync(tmpDir);
+    await cg.indexAll();
+
+    const dieFn = cg.getNodesByKind('function').find((n) => n.name === 'die' && n.filePath.endsWith('boss.gd'));
+    const onDiedFn = cg.getNodesByKind('function').find((n) => n.name === '_on_died' && n.filePath.endsWith('level.gd'));
+    const readyFn = cg.getNodesByKind('function').find((n) => n.name === '_ready' && n.filePath.endsWith('level.gd'));
+    const diedSig = cg.getNodesByKind('property').find((n) => n.name === 'died' && n.filePath.endsWith('boss.gd'));
+
+    expect(dieFn).toBeDefined();
+    expect(onDiedFn).toBeDefined();
+    expect(readyFn).toBeDefined();
+    expect(diedSig).toBeDefined();
+
+    const incomingCalls = cg.getIncomingEdges(onDiedFn!.id).filter((e) => e.kind === 'calls');
+    expect(incomingCalls.some((e) => e.source === dieFn!.id && e.provenance === 'heuristic')).toBe(true);
+
+    const sigRefs = cg.getIncomingEdges(diedSig!.id).filter((e) => e.kind === 'references');
+    expect(sigRefs.some((e) => e.source === readyFn!.id)).toBe(true);
+  });
 });
