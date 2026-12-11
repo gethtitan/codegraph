@@ -11,6 +11,7 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import { Parser, Language as WasmLanguage } from 'web-tree-sitter';
 import { ExtractionError, Language } from '../types';
+import { isCustomResourceTres } from './godot-scene-extractor';
 
 export type GrammarLanguage = Exclude<Language, 'svelte' | 'vue' | 'astro' | 'liquid' | 'razor' | 'yaml' | 'twig' | 'xml' | 'properties' | 'unknown'>;
 
@@ -172,8 +173,10 @@ export const EXTENSION_MAP: Record<string, Language> = {
   '.tf': 'terraform',
   '.tfvars': 'terraform',
   '.tofu': 'terraform',
-  // Godot 4 GDScript (.gd) — vendored ABI 15 grammar on TS/WASM path.
+  // Godot 4 GDScript (.gd) and coarse Scene/Custom Resource files (.tscn/.tres).
   '.gd': 'gdscript',
+  '.tscn': 'gdscript',
+  '.tres': 'gdscript',
 };
 
 /** MPEG transport stream: fixed 188-byte packets, each opening with 0x47. */
@@ -640,6 +643,12 @@ export function detectLanguage(filePath: string, source?: string, overrides?: Re
   // for `.inc` is the user's answer and is not second-guessed.
   if (lang === 'php' && ext === '.inc' && source && !(overrides && overrides[ext]) && looksLikePascalInclude(source)) {
     return 'pascal';
+  }
+
+  // Pure engine-asset `.tres` files (Theme, TileSet, Animation, StyleBoxFlat, etc.)
+  // without a backing project script are skipped completely (ADR-0003).
+  if (lang === 'gdscript' && ext === '.tres' && source !== undefined && !isCustomResourceTres(source)) {
+    return 'unknown';
   }
 
   return lang;

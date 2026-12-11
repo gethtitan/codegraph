@@ -105,7 +105,10 @@ export function isNixPathImportRef(ref: UnresolvedRef): boolean {
 export function isGdscriptResourceRef(ref: UnresolvedRef): boolean {
   return (
     ref.language === 'gdscript' &&
-    (ref.referenceKind === 'imports' || ref.referenceKind === 'extends') &&
+    (ref.referenceKind === 'imports' ||
+      ref.referenceKind === 'extends' ||
+      ref.referenceKind === 'instantiates' ||
+      ref.referenceKind === 'references') &&
     (ref.referenceName.startsWith('res://') || ref.referenceName.startsWith('uid://'))
   );
 }
