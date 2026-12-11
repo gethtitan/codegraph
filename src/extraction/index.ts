@@ -3487,6 +3487,9 @@ export class ExtractionOrchestrator {
 
     // Detect language (honoring the project's codegraph.json extension overrides)
     if (!isLanguageSupported(language)) {
+      if (relativePath.toLowerCase().endsWith('.tres') && this.queries.getFileByPath(relativePath)) {
+        this.queries.deleteFile(relativePath);
+      }
       return {
         nodes: [],
         edges: [],
