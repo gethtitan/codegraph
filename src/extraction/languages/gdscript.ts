@@ -31,6 +31,18 @@ export function isGdScriptResourcePath(value: string): boolean {
   return false;
 }
 
+/** True when a literal string is a Godot Resource Path targeting an indexable .gd, .tscn, .tres, or uid://. */
+export function isGdLoadableResourcePath(value: string): boolean {
+  if (value.startsWith('res://')) {
+    const lower = value.toLowerCase();
+    return lower.endsWith('.gd') || lower.endsWith('.tscn') || lower.endsWith('.tres');
+  }
+  if (value.startsWith('uid://')) {
+    return value.length > 6 && !/\s/.test(value);
+  }
+  return false;
+}
+
 /** Emit `extends` (and `imports` for path-based extends) from a GDScript `extends_statement`. */
 export function emitGdscriptExtendsRefs(
   node: SyntaxNode,
@@ -240,7 +252,7 @@ export const gdscriptExtractor: LanguageExtractor = {
           const args = getChildByField(node, 'arguments');
           if (args && args.namedChildren.length === 1 && args.namedChildren[0]?.type === 'string') {
             const raw = unquoteGdString(getNodeText(args.namedChildren[0], ctx.source));
-            if (raw && isGdScriptResourcePath(raw)) {
+            if (raw && isGdLoadableResourcePath(raw)) {
               const fileNodeId = ctx.nodeStack[0] ?? ctx.nodeStack[ctx.nodeStack.length - 1];
               if (fileNodeId) {
                 ctx.addUnresolvedReference({

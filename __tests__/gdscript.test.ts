@@ -477,11 +477,15 @@ describe('GDScript Resource Path imports and extends resolution', () => {
 
     const files = cg.getNodesByKind('file');
     const loaderFile = files.find((n) => n.filePath === 'scripts/loader.gd');
+    const mainScene = files.find((n) => n.filePath === 'scenes/main.tscn');
     expect(loaderFile).toBeDefined();
+    expect(mainScene).toBeDefined();
 
-    // Non-indexed assets (.svg, .wav) must not be indexed as nodes, and no import edges should be produced.
+    // Non-indexed assets (.svg, .wav) must not be indexed as nodes, and only scenes/main.tscn should be imported.
     expect(files.some((n) => n.filePath.endsWith('.svg') || n.filePath.endsWith('.wav'))).toBe(false);
-    expect(cg.getOutgoingEdges(loaderFile!.id).filter((e) => e.kind === 'imports')).toEqual([]);
+    expect(cg.getOutgoingEdges(loaderFile!.id).filter((e) => e.kind === 'imports').map((e) => e.target)).toEqual([
+      mainScene!.id,
+    ]);
     expect(cg.getNodesByKind('import')).toEqual([]);
   });
 
