@@ -85,10 +85,23 @@ export function extractGdscriptAttributeCalls(
       if (methodNode) {
         const methodName = getNodeText(methodNode, source);
         const first = segments[0];
-        const referenceName =
-          chainBroken || segments.length === 0 || (segments.length === 1 && (first === 'self' || first === 'super'))
-            ? methodName
-            : `${segments.join('.')}.${methodName}`;
+        let referenceName: string;
+        if (
+          !chainBroken &&
+          (methodName === 'rpc' || methodName === 'rpc_id') &&
+          (segments.length >= 2 || (segments.length === 1 && first !== 'self' && first !== 'super'))
+        ) {
+          // Godot 4 RPC calls (`fn.rpc(...)`, `self.fn.rpc_id(...)`, `obj.fn.rpc(...)`)
+          // invoke the preceding callable rather than a method named `rpc` / `rpc_id`.
+          const targetSegments =
+            first === 'self' || first === 'super' ? segments.slice(1) : segments;
+          referenceName = targetSegments.join('.');
+        } else {
+          referenceName =
+            chainBroken || segments.length === 0 || (segments.length === 1 && (first === 'self' || first === 'super'))
+              ? methodName
+              : `${segments.join('.')}.${methodName}`;
+        }
         addRef({
           fromNodeId: callerId,
           referenceName,
