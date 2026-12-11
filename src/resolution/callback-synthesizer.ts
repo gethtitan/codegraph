@@ -43,6 +43,7 @@ import { angularTemplateEdges } from './angular-template-synthesizer';
 import { svelteKitLinkEdges, svelteKitPageComponentEdges } from './sveltekit-synthesizer';
 import { createYielder, type MaybeYield } from './cooperative-yield';
 import { crossTierEdges, hasCrossTierPattern, hasTestRequestPattern, testRequestEdges } from './tier-synthesizer';
+import { godotSignalEdges } from './godot-signal-synthesizer';
 import { hasTauriPattern, tauriEdges } from './tauri-synthesizer';
 import { enclosingFn, makeLineAt, releaseLineAtTexts } from './synth-utils';
 import { eventEmitterEdges } from './event-emitter-synthesizer';
@@ -5321,6 +5322,7 @@ export function hasSynthesisPattern(filePath: string, source: string): boolean {
   if (/\.(?:c|h|cc|cpp|cxx|hpp|hh|hxx|cppm|ipp|inl|tcc|def|inc|tbl)$/i.test(filePath) &&
     /\b(?:struct|union|typedef|virtual|override)\b|#\s*(?:include|define|if)|=|->|\[|</.test(content)) return true;
   if (/\b(?:class|interface|protocol|trait|impl|extends|implements|expect|actual)\b/.test(content)) return true;
+  if (/\.gd$/i.test(filePath) && (/\.(?:emit|connect)\s*\(/.test(content) || /\b(?:emit_signal|connect)\s*\(/.test(content) || /^\s*signal\s+/m.test(content))) return true;
   // Every Go file: besides the declarations the interface passes read, a call
   // through a func field, or a function put in one, can sit in any of them.
   if (/\.go$/.test(filePath)) return true;
@@ -5419,6 +5421,11 @@ export const SYNTH_PASSES: SynthPassDef[] = [
     name: 'erlangBehaviourEdges',
     gate: (has) => has('erlang'),
     run: (q, c, y) => erlangBehaviourDispatchEdges(q, c, y),
+  },
+  {
+    name: 'godotSignalEdges',
+    gate: (has) => has('gdscript'),
+    run: (_q, c, y) => godotSignalEdges(c, y),
   },
   { name: 'laravelEdges', gate: (has) => has('php'), run: (_q, c, y) => laravelEventEdges(c, y) },
   {
