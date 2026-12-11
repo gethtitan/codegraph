@@ -531,16 +531,27 @@ function resolveScriptHandlerMethod(
   return null;
 }
 
+export interface ResolvedSceneConnection {
+  sceneFileNode: Node;
+  scenePath: string;
+  line: number;
+  signal: string;
+  from: string;
+  to: string;
+  method: string;
+  fromScript: string | null;
+  handlerNode: Node;
+}
+
 /**
- * Synthesize heuristic `calls` edges from `.tscn` `Scene File`s to resolved
- * `[connection]` handler methods across sub-scene instantiation and `extends` chains.
+ * Resolve all `.tscn` `[connection]` entries whose target `to` node and handler
+ * method resolve across sub-scene instantiation and `extends` chains.
  */
-export async function godotSceneConnectionEdges(
+export async function collectResolvedSceneConnections(
   context: ResolutionContext,
   yieldToLoop: MaybeYield
-): Promise<Edge[]> {
-  const edges: Edge[] = [];
-  const seen = new Set<string>();
+): Promise<ResolvedSceneConnection[]> {
+  const resolved: ResolvedSceneConnection[] = [];
 
   for (const filePath of context.getAllFiles()) {
     if (!filePath.toLowerCase().endsWith('.tscn')) continue;
@@ -559,25 +570,55 @@ export async function godotSceneConnectionEdges(
       const handlerNode = resolveScriptHandlerMethod(targetScript, conn.method, context);
       if (!handlerNode) continue;
 
-      const key = `${sceneFileNode.id}>${handlerNode.id}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-
-      edges.push({
-        source: sceneFileNode.id,
-        target: handlerNode.id,
-        kind: 'calls',
+      const fromScript = conn.from ? resolveTscnNodeScript(filePath, conn.from, context) : null;
+      resolved.push({
+        sceneFileNode,
+        scenePath: filePath,
         line: conn.line,
-        provenance: 'heuristic',
-        metadata: {
-          synthesizedBy: 'godot-scene-connection',
-          signal: conn.signal,
-          from: conn.from,
-          to: conn.to,
-          method: conn.method,
-        },
+        signal: conn.signal,
+        from: conn.from,
+        to: conn.to,
+        method: conn.method,
+        fromScript,
+        handlerNode,
       });
     }
+  }
+
+  return resolved;
+}
+
+/**
+ * Synthesize heuristic `calls` edges from `.tscn` `Scene File`s to resolved
+ * `[connection]` handler methods across sub-scene instantiation and `extends` chains.
+ */
+export async function godotSceneConnectionEdges(
+  context: ResolutionContext,
+  yieldToLoop: MaybeYield
+): Promise<Edge[]> {
+  const edges: Edge[] = [];
+  const seen = new Set<string>();
+  const connections = await collectResolvedSceneConnections(context, yieldToLoop);
+
+  for (const conn of connections) {
+    const key = `${conn.sceneFileNode.id}>${conn.handlerNode.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    edges.push({
+      source: conn.sceneFileNode.id,
+      target: conn.handlerNode.id,
+      kind: 'calls',
+      line: conn.line,
+      provenance: 'heuristic',
+      metadata: {
+        synthesizedBy: 'godot-scene-connection',
+        signal: conn.signal,
+        from: conn.from,
+        to: conn.to,
+        method: conn.method,
+      },
+    });
   }
 
   return edges;

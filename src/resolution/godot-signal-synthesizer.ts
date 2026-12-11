@@ -12,7 +12,7 @@
  */
 import type { Edge, Node } from '../types';
 import type { MaybeYield } from './cooperative-yield';
-import { getAutoloadMap } from './frameworks/godot';
+import { collectResolvedSceneConnections, getAutoloadMap } from './frameworks/godot';
 import {
   findGdscriptProjectRoot,
   findTopLevelGdscriptClass,
@@ -452,6 +452,26 @@ export async function godotSignalEdges(
         recordConnect(m.index, receiverExpr, signalName, targetExpr, handlerName);
       }
     }
+  }
+
+  // Bridge Scene Connection ([connection]) entries whose `from` node (or instanced
+  // sub-scene root) declares a custom `Signal` into the Signal synthesizer.
+  const sceneConnections = await collectResolvedSceneConnections(ctx, onYield);
+  for (const conn of sceneConnections) {
+    if (!conn.signal || !conn.fromScript) continue;
+    const fromReceiver = env.identityForFile(conn.fromScript);
+    const resolvedSignal = env.resolveSignalNode(conn.signal, fromReceiver);
+    if (!resolvedSignal) continue;
+    push(connectsBySignal, conn.signal, {
+      kind: 'connect',
+      file: conn.scenePath,
+      line: conn.line,
+      signalName: conn.signal,
+      fn: conn.handlerNode,
+      handler: conn.handlerNode,
+      receiver: fromReceiver,
+      resolvedSignal,
+    });
   }
 
   const seenCalls = new Set<string>();
