@@ -134,7 +134,7 @@ function resolveTscnRootScript(
 }
 
 /** Parse `[autoload]` entries in `project.godot` into `singletonName -> .gd filePath`. */
-function getAutoloadMap(projectRoot: string, context: ResolutionContext): Map<string, string> {
+export function getAutoloadMap(projectRoot: string, context: ResolutionContext): Map<string, string> {
   let perRoot = autoloadsByContext.get(context);
   if (!perRoot) {
     perRoot = new Map();
