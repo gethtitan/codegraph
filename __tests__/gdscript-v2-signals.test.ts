@@ -410,4 +410,78 @@ describe('GDScript v2 Signal dynamic dispatch synthesis', () => {
     const sigRefs = cg.getIncomingEdges(diedSig!.id).filter((e) => e.kind === 'references');
     expect(sigRefs.some((e) => e.source === readyFn!.id)).toBe(true);
   });
+
+  it('does not unconditionally pair two untyped receivers in the same file for non-unique signals, and does not misattribute chained Autoload.child receivers', async () => {
+    tmpDir = createProject({
+      'project.godot': [
+        '[application]',
+        'config/name="ReceiverPrecisionTest"',
+        '',
+        '[autoload]',
+        'Game="*res://scripts/game.gd"',
+      ].join('\n'),
+      'scripts/game.gd': [
+        'extends Node',
+        '',
+        'var child: Node',
+      ].join('\n'),
+      'scripts/alpha.gd': [
+        'class_name Alpha',
+        'extends Node',
+        '',
+        'signal ping',
+      ].join('\n'),
+      'scripts/beta.gd': [
+        'class_name Beta',
+        'extends Node',
+        '',
+        'signal ping',
+      ].join('\n'),
+      'scripts/boss.gd': [
+        'extends Node',
+        '',
+        'signal boss_defeated',
+        '',
+        'func finish_boss() -> void:',
+        '\tboss_defeated.emit()',
+      ].join('\n'),
+      'scripts/coordinator.gd': [
+        'extends Node',
+        '',
+        'func _ready() -> void:',
+        '\t$ChildB.ping.connect(_on_ping)',
+        '\tGame.child.boss_defeated.connect(_on_boss_defeated)',
+        '',
+        'func trigger() -> void:',
+        '\t$ChildA.ping.emit()',
+        '',
+        'func _on_ping() -> void:',
+        '\tpass',
+        '',
+        'func _on_boss_defeated() -> void:',
+        '\tpass',
+      ].join('\n'),
+    });
+
+    cg = CodeGraph.initSync(tmpDir);
+    await cg.indexAll();
+
+    const triggerFn = cg.getNodesByKind('function').find((n) => n.name === 'trigger')!;
+    const onPingFn = cg.getNodesByKind('function').find((n) => n.name === '_on_ping')!;
+    const finishBossFn = cg.getNodesByKind('function').find((n) => n.name === 'finish_boss')!;
+    const onBossDefeatedFn = cg.getNodesByKind('function').find((n) => n.name === '_on_boss_defeated')!;
+
+    // Non-unique `ping` with two untyped receivers in the same file must NOT pair
+    expect(
+      cg.getIncomingEdges(onPingFn.id).some((e) => e.kind === 'calls' && e.source === triggerFn.id),
+    ).toBe(false);
+
+    // Chained `Game.child.boss_defeated.connect(...)` must NOT be misattributed to `Game`,
+    // allowing project-wide unique `boss_defeated` fallback to connect `finish_boss` -> `_on_boss_defeated`
+    expect(
+      cg
+        .getIncomingEdges(onBossDefeatedFn.id)
+        .some((e) => e.kind === 'calls' && e.source === finishBossFn.id && e.provenance === 'heuristic'),
+    ).toBe(true);
+  });
 });

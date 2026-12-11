@@ -216,3 +216,46 @@ export function resolveGdscriptFileSupertype(
   memo.set(filePath, found);
   return found;
 }
+
+const MAX_GDSCRIPT_INHERITANCE_DEPTH = 16;
+
+/**
+ * Walk a `.gd` script's `extends` chain (bounded by `MAX_GDSCRIPT_INHERITANCE_DEPTH`
+ * with cycle protection) to locate a callable (`method` or `function`) named `methodName`.
+ * Prefers top-level or top-level `Script Class` methods over inner-class methods.
+ */
+export function resolveGdscriptMethodInHierarchy(
+  scriptPath: string,
+  methodName: string,
+  context: ResolutionContext
+): Node | null {
+  const visited = new Set<string>();
+  let currentFile: string | null = scriptPath;
+
+  for (let depth = 0; currentFile && depth < MAX_GDSCRIPT_INHERITANCE_DEPTH; depth++) {
+    if (visited.has(currentFile)) break;
+    visited.add(currentFile);
+
+    const candidates = (
+      context.getNodesInFileNamed
+        ? context.getNodesInFileNamed(currentFile, methodName)
+        : context.getNodesInFile(currentFile).filter((n) => n.name === methodName)
+    ).filter((n) => n.kind === 'method' || n.kind === 'function');
+
+    if (candidates.length > 0) {
+      const topClass = findTopLevelGdscriptClass(currentFile, context);
+      const preferred =
+        candidates.find((n) => !n.qualifiedName.includes('::')) ??
+        (topClass
+          ? candidates.find((n) => n.qualifiedName === `${topClass.name}::${methodName}`)
+          : undefined) ??
+        candidates[0]!;
+      return preferred;
+    }
+
+    const superNode = resolveGdscriptFileSupertype(currentFile, context);
+    currentFile = superNode?.filePath ?? null;
+  }
+
+  return null;
+}

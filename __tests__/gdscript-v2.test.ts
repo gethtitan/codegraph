@@ -268,4 +268,50 @@ describe('GDScript v2: Coarse Scene File (.tscn) and Custom Resource (.tres) ind
     const hudOut = cg.getOutgoingEdges(hudScene!.id);
     expect(hudOut.some((e) => e.target === hudScript!.id)).toBe(true);
   });
+
+  it('skips .tres files whose script assignment is only in [sub_resource] or points to a non-.gd script', async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gdscript-v2-'));
+    fs.mkdirSync(path.join(tmpDir, 'scripts'));
+    fs.mkdirSync(path.join(tmpDir, 'assets'));
+
+    fs.writeFileSync(
+      path.join(tmpDir, 'project.godot'),
+      'config_version=5\n\n[application]\nconfig/name="TresGate"\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/helper.gd'),
+      'extends Resource\n\n@export var value: int = 1\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts/Item.cs'),
+      'public class Item {}\n',
+    );
+
+    // [sub_resource] carries a .gd script, but top-level [resource] is a pure engine Theme
+    fs.writeFileSync(
+      path.join(tmpDir, 'assets/sub_only.tres'),
+      '[gd_resource type="Theme" load_steps=2 format=3]\n\n' +
+        '[ext_resource type="Script" path="res://scripts/helper.gd" id="1"]\n\n' +
+        '[sub_resource type="Resource" id="SubResource_1"]\n' +
+        'script = ExtResource("1")\n\n' +
+        '[resource]\n' +
+        'default_font_size = 16\n',
+    );
+
+    // Top-level [resource] points to a C# script, not a .gd script
+    fs.writeFileSync(
+      path.join(tmpDir, 'assets/csharp_item.tres'),
+      '[gd_resource type="Resource" load_steps=2 format=3]\n\n' +
+        '[ext_resource type="Script" path="res://scripts/Item.cs" id="1"]\n\n' +
+        '[resource]\n' +
+        'script = ExtResource("1")\n',
+    );
+
+    cg = CodeGraph.initSync(tmpDir);
+    await cg.indexAll();
+
+    const files = cg.getNodesByKind('file');
+    expect(files.some((n) => n.filePath === 'assets/sub_only.tres')).toBe(false);
+    expect(files.some((n) => n.filePath === 'assets/csharp_item.tres')).toBe(false);
+  });
 });

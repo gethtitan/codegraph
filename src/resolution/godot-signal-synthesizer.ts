@@ -17,8 +17,9 @@ import {
   findGdscriptProjectRoot,
   findTopLevelGdscriptClass,
   resolveGdscriptFileSupertype,
+  resolveGdscriptMethodInHierarchy,
 } from './gdscript';
-import { enclosingFn, FN_KINDS, linesOf, makeLineAt } from './synth-utils';
+import { enclosingFn, linesOf, makeLineAt } from './synth-utils';
 import type { ResolutionContext } from './types';
 
 const SIGNAL_FANOUT_CAP = 6;
@@ -149,32 +150,34 @@ function splitReceiverAndSignal(
   };
 }
 
+/** Static regexes scanned once per enclosing function to cache local/param type annotations. */
+const TYPED_DECL_RE = /\b([A-Za-z_]\w*)\s*:\s*([A-Z]\w*)/g;
+const INFERRED_NEW_RE = /\bvar\s+([A-Za-z_]\w*)\s*:=\s*([A-Z]\w*)\.new\b/g;
+
 function extractTypeFromSignature(signature: string | undefined): string | null {
   if (!signature) return null;
   const m = /^:\s*([A-Z]\w*)|^([A-Z]\w*)\.new\b/.exec(signature.trim());
   return m?.[1] ?? m?.[2] ?? null;
 }
 
-function extractLocalOrParamType(
-  content: string,
-  fn: Node | null,
-  varName: string,
-): string | null {
-  if (!fn) return null;
+function collectFunctionLocalTypes(content: string, fn: Node): Map<string, string> {
+  const map = new Map<string, string>();
   const lines = linesOf(content);
   const start = Math.max(0, fn.startLine - 1);
   const end = Math.min(lines.length, fn.endLine ?? fn.startLine);
-  const escaped = varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const paramOrTypedVar = new RegExp(`\\b${escaped}\\s*:\\s*([A-Z]\\w*)`);
-  const inferredNew = new RegExp(`\\bvar\\s+${escaped}\\s*:=\\s*([A-Z]\\w*)\\.new\\b`);
   for (let i = start; i < end; i++) {
     const line = lines[i]!;
-    const m1 = paramOrTypedVar.exec(line);
-    if (m1) return m1[1]!;
-    const m2 = inferredNew.exec(line);
-    if (m2) return m2[1]!;
+    TYPED_DECL_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = TYPED_DECL_RE.exec(line))) {
+      if (!map.has(m[1]!)) map.set(m[1]!, m[2]!);
+    }
+    INFERRED_NEW_RE.lastIndex = 0;
+    while ((m = INFERRED_NEW_RE.exec(line))) {
+      if (!map.has(m[1]!)) map.set(m[1]!, m[2]!);
+    }
   }
-  return null;
+  return map;
 }
 
 function collectProjectSignals(ctx: ResolutionContext): SignalIndex {
@@ -198,6 +201,7 @@ class SignalResolverEnv {
   private readonly identities = new Map<string, ReceiverIdentity>();
   private readonly classFiles = new Map<string, string | null>();
   private readonly fileMemberNodes = new Map<string, Map<string, Node>>();
+  private readonly fnLocalTypes = new Map<string, Map<string, string>>();
 
   constructor(
     private readonly ctx: ResolutionContext,
@@ -255,16 +259,31 @@ class SignalResolverEnv {
     if (receiverExpr === null) return null;
     if (receiverExpr === 'self') return this.identityForFile(file);
 
-    const rootName = receiverExpr.split('.')[0]!;
-    const directFile = this.resolveTypeNameToFile(rootName, file);
+    // Strip a single leading `self.` (e.g. `self.enemy` -> `enemy`), but do not
+    // collapse multi-segment chains like `Autoload.child` onto their first segment.
+    const normalized = receiverExpr.startsWith('self.') ? receiverExpr.slice(5) : receiverExpr;
+    if (!normalized || normalized.includes('.')) return null;
+
+    const directFile = this.resolveTypeNameToFile(normalized, file);
     if (directFile) return this.identityForFile(directFile);
 
-    const memberNode = this.getMemberNode(file, nodesInFile, rootName);
-    const memberType = extractTypeFromSignature(memberNode?.signature) ?? extractLocalOrParamType(content, fn, rootName);
+    const memberNode = this.getMemberNode(file, nodesInFile, normalized);
+    const memberType =
+      extractTypeFromSignature(memberNode?.signature) ?? this.getLocalOrParamType(content, fn, normalized);
     if (!memberType) return null;
 
     const typedFile = this.resolveTypeNameToFile(memberType, file);
     return typedFile ? this.identityForFile(typedFile) : null;
+  }
+
+  private getLocalOrParamType(content: string, fn: Node | null, varName: string): string | null {
+    if (!fn) return null;
+    let map = this.fnLocalTypes.get(fn.id);
+    if (!map) {
+      map = collectFunctionLocalTypes(content, fn);
+      this.fnLocalTypes.set(fn.id, map);
+    }
+    return map.get(varName) ?? null;
   }
 
   private getMemberNode(file: string, nodesInFile: readonly Node[], name: string): Node | undefined {
@@ -295,21 +314,7 @@ class SignalResolverEnv {
       targetFile = this.resolveReceiver(file, nodesInFile, content, fn, targetExpr)?.primaryFile ?? null;
     }
     if (!targetFile) return null;
-
-    const visited = new Set<string>();
-    let cur: string | null = targetFile;
-    for (let depth = 0; cur && depth < MAX_INHERITANCE_DEPTH; depth++) {
-      if (visited.has(cur)) break;
-      visited.add(cur);
-      const candidates = this.ctx.getNodesInFileNamed
-        ? this.ctx.getNodesInFileNamed(cur, handlerName)
-        : this.ctx.getNodesInFile(cur).filter((n) => n.name === handlerName);
-      const found = candidates.find((n) => FN_KINDS.has(n.kind) && n.name === handlerName);
-      if (found) return found;
-      const sup = resolveGdscriptFileSupertype(cur, this.ctx);
-      cur = sup?.filePath ?? null;
-    }
-    return null;
+    return resolveGdscriptMethodInHierarchy(targetFile, handlerName, this.ctx);
   }
 
   resolveSignalNode(signalName: string, receiver: ReceiverIdentity | null): Node | null {
@@ -532,8 +537,6 @@ export async function godotSignalEdges(
             sameReceiverHierarchy(e.receiver, c.receiver) &&
             e.resolvedSignal !== null &&
             e.resolvedSignal.id === c.resolvedSignal?.id;
-        } else if (!e.receiver && !c.receiver && e.file === c.file) {
-          match = true;
         } else if (uniqueSignal) {
           const eOk = !e.receiver || e.resolvedSignal?.id === uniqueSignal.id;
           const cOk = !c.receiver || c.resolvedSignal?.id === uniqueSignal.id;

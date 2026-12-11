@@ -9,6 +9,11 @@
  */
 
 import * as fs from 'fs';
+import {
+  parseTscnContent,
+  type ExtResourceEntry,
+  type ParsedTscnScene,
+} from '../../extraction/godot-scene-extractor';
 import type { Edge, Node } from '../../types';
 import {
   findGdscriptFileNode,
@@ -16,6 +21,7 @@ import {
   findTopLevelGdscriptClass,
   resolveGdscriptFileSupertype,
   resolveGdscriptImportPath,
+  resolveGdscriptMethodInHierarchy,
   resolveGdscriptResPath,
 } from '../gdscript';
 import type { MaybeYield } from '../cooperative-yield';
@@ -23,6 +29,7 @@ import type { FrameworkResolver, ResolutionContext, ResolvedRef, UnresolvedRef }
 
 const autoloadsByContext = new WeakMap<ResolutionContext, Map<string, Map<string, string>>>();
 const tscnCacheByContext = new WeakMap<ResolutionContext, Map<string, ParsedTscnScene | null>>();
+const resolvedConnectionsByContext = new WeakMap<ResolutionContext, ResolvedSceneConnection[]>();
 const MAX_INHERITANCE_DEPTH = 16;
 const MAX_SCENE_INSTANCE_DEPTH = 16;
 
@@ -30,6 +37,7 @@ const MAX_SCENE_INSTANCE_DEPTH = 16;
 export function clearGodotAutoloadMemos(context: ResolutionContext): void {
   autoloadsByContext.delete(context);
   tscnCacheByContext.delete(context);
+  resolvedConnectionsByContext.delete(context);
 }
 
 /**
@@ -78,64 +86,13 @@ function unquote(value: string): string {
  */
 function resolveTscnRootScript(
   tscnPath: string,
-  projectRoot: string,
   context: ResolutionContext
 ): string | null {
   context.noteModuleConfigFile?.(tscnPath);
-  const content = context.readFile(tscnPath);
-  if (!content) return null;
-
-  const scriptResources = new Map<string, string>();
-  let inRootNode = false;
-  let seenFirstNode = false;
-
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith(';')) continue;
-
-    if (line.startsWith('[')) {
-      if (line.startsWith('[ext_resource ')) {
-        const typeMatch = line.match(/\btype\s*=\s*"([^"]+)"/);
-        const pathMatch = line.match(/\bpath\s*=\s*"([^"]+)"/);
-        const idMatch = line.match(/\bid\s*=\s*(?:"([^"]+)"|(\d+))/);
-        if (typeMatch?.[1] === 'Script' && pathMatch?.[1] && (idMatch?.[1] || idMatch?.[2])) {
-          const id = (idMatch[1] ?? idMatch[2])!;
-          scriptResources.set(id, pathMatch[1]);
-        }
-        inRootNode = false;
-        continue;
-      }
-
-      if (line.startsWith('[node ')) {
-        if (!seenFirstNode) {
-          seenFirstNode = true;
-          inRootNode = !/\bparent\s*=/.test(line);
-        } else {
-          inRootNode = false;
-        }
-        continue;
-      }
-
-      inRootNode = false;
-      continue;
-    }
-
-    if (!inRootNode) continue;
-
-    const scriptMatch = line.match(/^script\s*=\s*ExtResource\(\s*(?:"([^"]+)"|(\d+))\s*\)/);
-    if (scriptMatch) {
-      const id = (scriptMatch[1] ?? scriptMatch[2])!;
-      const resPath = scriptResources.get(id);
-      if (!resPath) return null;
-      const resolved = resolveGdscriptResPath(resPath, projectRoot);
-      if (resolved && resolved.toLowerCase().endsWith('.gd') && context.fileExists(resolved)) {
-        return resolved;
-      }
-      return null;
-    }
-  }
-
-  return null;
+  const parsed = parseTscnScene(tscnPath, context);
+  const rootScriptRef = parsed?.nodes.get('.')?.scriptRef;
+  if (!rootScriptRef) return null;
+  return resolveExtRefToFile(rootScriptRef, tscnPath, '.gd', context);
 }
 
 /** Parse `[autoload]` entries in `project.godot` into `singletonName -> .gd filePath`. */
@@ -185,7 +142,7 @@ export function getAutoloadMap(projectRoot: string, context: ResolutionContext):
         map.set(name, targetPath);
       }
     } else if (lower.endsWith('.tscn')) {
-      const rootScript = resolveTscnRootScript(targetPath, projectRoot, context);
+      const rootScript = resolveTscnRootScript(targetPath, context);
       if (rootScript) {
         map.set(name, rootScript);
       }
@@ -296,43 +253,6 @@ export const godotResolver: FrameworkResolver = {
   },
 };
 
-interface TscnExtResource {
-  type: string;
-  path?: string;
-  uid?: string;
-}
-
-interface TscnNodeInfo {
-  scriptRef?: TscnExtResource;
-  instanceRef?: TscnExtResource;
-}
-
-interface TscnConnectionEntry {
-  signal: string;
-  from: string;
-  to: string;
-  method: string;
-  line: number;
-}
-
-interface ParsedTscnScene {
-  nodes: Map<string, TscnNodeInfo>;
-  connections: TscnConnectionEntry[];
-}
-
-const EXT_RES_ID_RE = /\bid\s*=\s*(?:"([^"]+)"|(\d+))/;
-const EXT_RES_TYPE_RE = /\btype\s*=\s*"([^"]+)"/;
-const EXT_RES_PATH_RE = /\bpath\s*=\s*"([^"]+)"/;
-const EXT_RES_UID_RE = /\buid\s*=\s*"([^"]+)"/;
-const NODE_NAME_RE = /\bname\s*=\s*"([^"]+)"/;
-const NODE_PARENT_RE = /\bparent\s*=\s*"([^"]+)"/;
-const NODE_INSTANCE_RE = /\binstance\s*=\s*ExtResource\(\s*(?:"([^"]+)"|(\d+))\s*\)/;
-const SCRIPT_ASSIGN_RE = /^script\s*=\s*ExtResource\(\s*(?:"([^"]+)"|(\d+))\s*\)/;
-const CONN_SIGNAL_RE = /\bsignal\s*=\s*"([^"]+)"/;
-const CONN_FROM_RE = /\bfrom\s*=\s*"([^"]+)"/;
-const CONN_TO_RE = /\bto\s*=\s*"([^"]+)"/;
-const CONN_METHOD_RE = /\bmethod\s*=\s*"([^"]+)"/;
-
 function parseTscnScene(scenePath: string, context: ResolutionContext): ParsedTscnScene | null {
   let cache = tscnCacheByContext.get(context);
   if (!cache) {
@@ -347,83 +267,13 @@ function parseTscnScene(scenePath: string, context: ResolutionContext): ParsedTs
     return null;
   }
 
-  const extResources = new Map<string, TscnExtResource>();
-  const nodes = new Map<string, TscnNodeInfo>();
-  const connections: TscnConnectionEntry[] = [];
-  let currentNode: TscnNodeInfo | null = null;
-
-  const lines = content.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!.trim();
-    if (!line || line.startsWith(';')) continue;
-
-    if (line.startsWith('[')) {
-      currentNode = null;
-
-      if (line.startsWith('[ext_resource ')) {
-        const idMatch = line.match(EXT_RES_ID_RE);
-        const id = idMatch?.[1] ?? idMatch?.[2];
-        if (!id) continue;
-        extResources.set(id, {
-          type: line.match(EXT_RES_TYPE_RE)?.[1] ?? '',
-          path: line.match(EXT_RES_PATH_RE)?.[1],
-          uid: line.match(EXT_RES_UID_RE)?.[1],
-        });
-        continue;
-      }
-
-      if (line.startsWith('[node ')) {
-        const name = line.match(NODE_NAME_RE)?.[1];
-        const parent = line.match(NODE_PARENT_RE)?.[1];
-        const isRoot = nodes.size === 0 || !parent;
-        const nodePath = isRoot ? '.' : parent === '.' ? (name ?? '.') : `${parent}/${name ?? ''}`;
-        const instMatch = line.match(NODE_INSTANCE_RE);
-        const instId = instMatch?.[1] ?? instMatch?.[2];
-        const info: TscnNodeInfo = {};
-        if (instId) {
-          const entry = extResources.get(instId);
-          if (entry) info.instanceRef = entry;
-        }
-        nodes.set(nodePath, info);
-        currentNode = info;
-        continue;
-      }
-
-      if (line.startsWith('[connection ')) {
-        const to = line.match(CONN_TO_RE)?.[1];
-        const method = line.match(CONN_METHOD_RE)?.[1];
-        if (to && method) {
-          connections.push({
-            signal: line.match(CONN_SIGNAL_RE)?.[1] ?? '',
-            from: line.match(CONN_FROM_RE)?.[1] ?? '',
-            to,
-            method,
-            line: i + 1,
-          });
-        }
-        continue;
-      }
-
-      continue;
-    }
-
-    if (currentNode) {
-      const scriptMatch = line.match(SCRIPT_ASSIGN_RE);
-      const scriptId = scriptMatch?.[1] ?? scriptMatch?.[2];
-      if (scriptId) {
-        const entry = extResources.get(scriptId);
-        if (entry) currentNode.scriptRef = entry;
-      }
-    }
-  }
-
-  const parsed: ParsedTscnScene = { nodes, connections };
+  const parsed = parseTscnContent(content);
   cache.set(scenePath, parsed);
   return parsed;
 }
 
 function resolveExtRefToFile(
-  ref: TscnExtResource,
+  ref: ExtResourceEntry,
   fromScene: string,
   expectedExt: '.gd' | '.tscn',
   context: ResolutionContext
@@ -494,43 +344,6 @@ export function resolveTscnNodeScript(
   return null;
 }
 
-/** Walk a `.gd` script's `extends` chain to locate a handler method or function. */
-function resolveScriptHandlerMethod(
-  scriptPath: string,
-  methodName: string,
-  context: ResolutionContext
-): Node | null {
-  const visited = new Set<string>();
-  let currentFile: string | null = scriptPath;
-
-  for (let depth = 0; currentFile && depth < MAX_INHERITANCE_DEPTH; depth++) {
-    if (visited.has(currentFile)) break;
-    visited.add(currentFile);
-
-    const candidates = (
-      context.getNodesInFileNamed
-        ? context.getNodesInFileNamed(currentFile, methodName)
-        : context.getNodesInFile(currentFile).filter((n) => n.name === methodName)
-    ).filter((n) => n.kind === 'method' || n.kind === 'function');
-
-    if (candidates.length > 0) {
-      const topClass = findTopLevelGdscriptClass(currentFile, context);
-      const preferred =
-        candidates.find((n) => !n.qualifiedName.includes('::')) ??
-        (topClass
-          ? candidates.find((n) => n.qualifiedName === `${topClass.name}::${methodName}`)
-          : undefined) ??
-        candidates[0]!;
-      return preferred;
-    }
-
-    const superNode = resolveGdscriptFileSupertype(currentFile, context);
-    currentFile = superNode?.filePath ?? null;
-  }
-
-  return null;
-}
-
 export interface ResolvedSceneConnection {
   sceneFileNode: Node;
   scenePath: string;
@@ -546,11 +359,15 @@ export interface ResolvedSceneConnection {
 /**
  * Resolve all `.tscn` `[connection]` entries whose target `to` node and handler
  * method resolve across sub-scene instantiation and `extends` chains.
+ * Memoized per `ResolutionContext` so scene-connection edges and signal bridging share one pass.
  */
 export async function collectResolvedSceneConnections(
   context: ResolutionContext,
   yieldToLoop: MaybeYield
 ): Promise<ResolvedSceneConnection[]> {
+  const cached = resolvedConnectionsByContext.get(context);
+  if (cached) return cached;
+
   const resolved: ResolvedSceneConnection[] = [];
 
   for (const filePath of context.getAllFiles()) {
@@ -567,7 +384,7 @@ export async function collectResolvedSceneConnections(
       const targetScript = resolveTscnNodeScript(filePath, conn.to, context);
       if (!targetScript) continue;
 
-      const handlerNode = resolveScriptHandlerMethod(targetScript, conn.method, context);
+      const handlerNode = resolveGdscriptMethodInHierarchy(targetScript, conn.method, context);
       if (!handlerNode) continue;
 
       const fromScript = conn.from ? resolveTscnNodeScript(filePath, conn.from, context) : null;
@@ -585,6 +402,7 @@ export async function collectResolvedSceneConnections(
     }
   }
 
+  resolvedConnectionsByContext.set(context, resolved);
   return resolved;
 }
 
@@ -613,6 +431,7 @@ export async function godotSceneConnectionEdges(
       provenance: 'heuristic',
       metadata: {
         synthesizedBy: 'godot-scene-connection',
+        registeredAt: `${conn.scenePath}:${conn.line}`,
         signal: conn.signal,
         from: conn.from,
         to: conn.to,

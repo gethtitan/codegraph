@@ -280,7 +280,11 @@ describe('GDScript v2: Scene Connection ([connection]) handler resolution', () =
     const firstFn = cg.getNodesInFile('scripts/ctrl.gd').find((n) => n.name === '_on_first')!;
     const secondFn = cg.getNodesInFile('scripts/ctrl.gd').find((n) => n.name === '_on_second')!;
 
-    expect(cg.getOutgoingEdges(uiScene.id).some((e) => e.kind === 'calls' && e.target === firstFn.id)).toBe(true);
+    const firstEdge = cg
+      .getOutgoingEdges(uiScene.id)
+      .find((e) => e.kind === 'calls' && e.target === firstFn.id);
+    expect(firstEdge).toBeDefined();
+    expect(firstEdge!.metadata?.registeredAt).toBe('scenes/ui.tscn:10');
     expect(cg.getOutgoingEdges(uiScene.id).some((e) => e.kind === 'calls' && e.target === secondFn.id)).toBe(false);
 
     // Update [connection] to point to _on_second instead of _on_first
