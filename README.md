@@ -1,3 +1,31 @@
+> **CodeGraph Extend (`extend-more` 分支) — 新增 GDScript (Godot 4) 扩展支持**
+>
+> 本仓库 [`gethtitan/codegraph`](https://github.com/gethtitan/codegraph) 的 `extend-more` 分支在上游 CodeGraph 基础上扩展了 **GDScript / Godot 4** 索引与代码图谱能力（`.gd` / `.tscn` / `.tres` 符号、信号、节点路径与跨文件引用解析）。
+>
+> ### 安装本扩展版（走原版多 Agent 安装器流程）
+>
+> **1. 一键安装 CLI（无需 Node.js，从本仓库 GitHub Releases 下载独立安装包）：**
+>
+> ```powershell
+> # Windows (PowerShell)
+> irm https://raw.githubusercontent.com/gethtitan/codegraph/extend-more/install.ps1 | iex
+> ```
+>
+> ```bash
+> # macOS / Linux
+> curl -fsSL https://raw.githubusercontent.com/gethtitan/codegraph/extend-more/install.sh | sh
+> ```
+>
+> **2. 打开新终端，运行原版交互式安装器选择并配置你的 AI Agent（Claude Code、Cursor、Antigravity、Codex 等）：**
+>
+> ```bash
+> codegraph install
+> ```
+>
+> **3. 发布包命名规范：** GitHub Releases 压缩包统一命名为 `codegraph-extend-<version>-<target>.zip`（Windows）或 `codegraph-extend-<version>-<target>.tar.gz`（macOS / Linux），例如 `codegraph-extend-1.6.7-win32-x64.zip`，Release Tag 为 `v<version>`。后续可直接使用 `codegraph upgrade` 升级本扩展版。
+
+---
+
 <div align="center">
 
 # CodeGraph

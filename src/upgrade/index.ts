@@ -33,9 +33,9 @@ import { spawnSync } from 'child_process';
 import { ansiColorsEnabled } from '../ui/color';
 import { IMPORT_OWN_ARCHIVE_MODULE, windowsPowerShellEnv } from '../windows-powershell';
 
-export const REPO = 'colbymchenry/codegraph';
+export const REPO = 'gethtitan/codegraph';
 export const NPM_PACKAGE = '@colbymchenry/codegraph';
-const RAW_BASE = `https://raw.githubusercontent.com/${REPO}/main`;
+const RAW_BASE = `https://raw.githubusercontent.com/${REPO}/extend-more`;
 export const INSTALL_SH_URL = `${RAW_BASE}/install.sh`;
 export const INSTALL_PS1_URL = `${RAW_BASE}/install.ps1`;
 
@@ -749,7 +749,7 @@ export const WINDOWS_SWAP_FUNCTION = String.raw`function Install-CodeGraphFiles(
     $lost = Undo-Logged
     $msg = "Could not replace $at ($($x.Message))."
     if ($lost) {
-      $msg += " $lost file(s) could not be put back, so the install may not start. Close your agent sessions and any running codegraph commands, then reinstall: irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex"
+      $msg += " $lost file(s) could not be put back, so the install may not start. Close your agent sessions and any running codegraph commands, then reinstall: irm https://raw.githubusercontent.com/gethtitan/codegraph/extend-more/install.ps1 | iex"
     } else {
       $msg += " Nothing was changed: the existing install still works. If another program has CodeGraph's files open, close your agent sessions (they run the CodeGraph MCP server) and any running codegraph commands, then try again."
     }
@@ -780,7 +780,8 @@ export const WINDOWS_UPGRADE_DAMAGED = 2;
 /** Build the in-place Windows upgrade script (exported for unit-testing). */
 export function buildWindowsUpgradeScript(bundleRoot: string, version: string, arch: string): string {
   const target = `win32-${arch}`;
-  const url = `https://github.com/${REPO}/releases/download/${version}/codegraph-${target}.zip`;
+  const verNoV = stripV(version);
+  const url = `https://github.com/${REPO}/releases/download/${version}/codegraph-extend-${verNoV}-${target}.zip`;
   // Synchronous, no detached helper (which dies under SSH/job objects and has
   // worse UX). The bundle is unpacked into a sibling of current\ — the same
   // volume, so the swap is renames, never a half-finished copy — and nothing

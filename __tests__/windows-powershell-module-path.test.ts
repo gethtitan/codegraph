@@ -219,7 +219,7 @@ describe.runIf(process.platform === 'win32')('Windows PowerShell under a module 
     fs.writeFileSync(path.join(current, 'node.exe'), 'old');
     fs.writeFileSync(path.join(current, 'bin', 'codegraph.cmd'), '@echo old\r\n');
     const shipped = buildWindowsUpgradeScript(current, 'v9.9.9', arch);
-    const url = `https://github.com/${REPO}/releases/download/v9.9.9/codegraph-win32-${arch}.zip`;
+    const url = `https://github.com/${REPO}/releases/download/v9.9.9/codegraph-extend-9.9.9-win32-${arch}.zip`;
     expect(shipped).toContain(url);
     const script = edit(shipped.replace(url, `${base}/bundle.zip`));
     const encoded = Buffer.from(script, 'utf16le').toString('base64');

@@ -6,7 +6,7 @@
 # GitHub Releases. No Node.js, no build tools, no npm required — ideal for a
 # fresh Linux VPS over SSH.
 #
-#   curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/gethtitan/codegraph/extend-more/install.sh | sh
 #
 # Upgrade:   run `codegraph upgrade` (or just re-run the same command).
 # Uninstall: curl -fsSL .../install.sh | sh -s -- --uninstall
@@ -17,7 +17,7 @@
 #   CODEGRAPH_BIN_DIR      symlink location  (default: ~/.local/bin)
 set -eu
 
-REPO="colbymchenry/codegraph"
+REPO="gethtitan/codegraph"
 INSTALL_DIR="${CODEGRAPH_INSTALL_DIR:-$HOME/.codegraph}"
 BIN_DIR="${CODEGRAPH_BIN_DIR:-$HOME/.local/bin}"
 
@@ -36,7 +36,7 @@ case "$os" in
   Linux)  os="linux" ;;
   MINGW*|MSYS*|CYGWIN*)
     echo "codegraph: on Windows, open PowerShell and run:" >&2
-    echo "  irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex" >&2
+    echo "  irm https://raw.githubusercontent.com/gethtitan/codegraph/extend-more/install.ps1 | iex" >&2
     exit 1
     ;;
   *) echo "codegraph: unsupported OS '$os'." >&2; exit 1 ;;
@@ -69,7 +69,8 @@ fi
 case "$version" in v*) ;; *) version="v$version" ;; esac
 
 # 3. Download + extract the bundle.
-url="https://github.com/$REPO/releases/download/$version/codegraph-${target}.tar.gz"
+ver_no_v="${version#v}"
+url="https://github.com/$REPO/releases/download/$version/codegraph-extend-${ver_no_v}-${target}.tar.gz"
 echo "Installing CodeGraph $version ($target)..."
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT

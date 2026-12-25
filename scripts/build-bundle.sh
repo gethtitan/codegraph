@@ -16,8 +16,8 @@
 #     node-version:  e.g. v24.22.1 (default below; pin for reproducible builds)
 #
 # Output:
-#   unix:    release/codegraph-<target>.tar.gz   (launcher: bin/codegraph)
-#   windows: release/codegraph-<target>.zip      (launchers: bin/codegraph + .cmd)
+#   unix:    release/codegraph-extend-<version>-<target>.tar.gz   (launcher: bin/codegraph)
+#   windows: release/codegraph-extend-<version>-<target>.zip      (launchers: bin/codegraph + .cmd)
 set -euo pipefail
 
 TARGET="${1:?usage: build-bundle.sh <target> [node-version]}"
@@ -31,6 +31,8 @@ TARGET="${1:?usage: build-bundle.sh <target> [node-version]}"
 NODE_VERSION="${2:-v24.22.1}"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VERSION="${CODEGRAPH_VERSION:-$(node -p "require('$ROOT/package.json').version")}"
+VERSION="${VERSION#v}"
 OUT="$ROOT/release"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -185,11 +187,11 @@ fi
 # 5. Archive (.zip for Windows, .tar.gz otherwise).
 mkdir -p "$OUT"
 if [ "$OSFAM" = "win32" ]; then
-  ARCHIVE="$OUT/codegraph-${TARGET}.zip"
+  ARCHIVE="$OUT/codegraph-extend-${VERSION}-${TARGET}.zip"
   rm -f "$ARCHIVE"
   ( cd "$WORK" && zip -rqX "$ARCHIVE" "codegraph-${TARGET}" )
 else
-  ARCHIVE="$OUT/codegraph-${TARGET}.tar.gz"
+  ARCHIVE="$OUT/codegraph-extend-${VERSION}-${TARGET}.tar.gz"
   # --no-xattrs: don't embed macOS xattrs that make GNU tar warn on Linux.
   tar --no-xattrs -czf "$ARCHIVE" -C "$WORK" "codegraph-${TARGET}"
 fi
