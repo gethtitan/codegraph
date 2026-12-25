@@ -1,18 +1,24 @@
 name: Release
 
 # Manually triggered ("Run workflow") from the `extend-more` branch.
-# On trigger it:
+# Windows-only release pipeline:
 #   1. reads the version from package.json,
-#   2. builds native Rust kernel prebuilds for all 6 platforms,
-#   3. builds a self-contained bundle for every platform named:
-#        codegraph-extend-<version>-<target>.zip / .tar.gz
+#   2. builds the native Rust kernel prebuild for Windows (x64 by default; optional arm64),
+#   3. builds self-contained Windows bundle(s) named:
+#        codegraph-extend-<version>-win32-<arch>.zip
 #   4. generates SHA256SUMS and build provenance attestations,
 #   5. creates/updates the GitHub Release (tag v<version>, title "CodeGraph Extend v<version>").
 #
-# Users install via `install.ps1` / `install.sh` from `gethtitan/codegraph` (`extend-more`)
+# Users install via `install.ps1` from `gethtitan/codegraph` (`extend-more`)
 # and wire up their AI agents via `codegraph install`.
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      include_arm64:
+        description: 'Also build win32-arm64 bundle'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write      # create the GitHub Release + tag
@@ -21,31 +27,20 @@ permissions:
 
 jobs:
   kernel:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            targets: aarch64-apple-darwin x86_64-apple-darwin
-          - runner: ubuntu-22.04
-            targets: x86_64-unknown-linux-gnu
-          - runner: ubuntu-22.04-arm
-            targets: aarch64-unknown-linux-gnu
-          - runner: windows-latest
-            targets: x86_64-pc-windows-msvc aarch64-pc-windows-msvc
-    runs-on: ${{ matrix.runner }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Build kernel prebuilds
+      - name: Build Windows kernel prebuild(s)
         shell: bash
         run: |
-          for t in ${{ matrix.targets }}; do
-            bash scripts/build-kernel.sh --target "$t"
-          done
+          bash scripts/build-kernel.sh --target x86_64-pc-windows-msvc
+          if [ "${{ inputs.include_arm64 }}" = "true" ]; then
+            bash scripts/build-kernel.sh --target aarch64-pc-windows-msvc
+          fi
           ls -R codegraph-kernel/prebuilds
       - uses: actions/upload-artifact@v4
         with:
-          name: kernel-${{ matrix.runner }}
+          name: kernel-windows
           path: codegraph-kernel/prebuilds/
           if-no-files-found: error
 
@@ -80,29 +75,18 @@ jobs:
         id: ver
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
 
-      - name: Download kernel prebuilds
+      - name: Download Windows kernel prebuild(s)
         uses: actions/download-artifact@v4
         with:
-          pattern: kernel-*
-          merge-multiple: true
+          name: kernel-windows
           path: release/kernel/
 
-      - name: Kernel contract + full walker-parity gate
+      - name: Build Windows bundle(s)
         run: |
-          if [ -f release/kernel/linux-x64/codegraph-kernel.node ]; then
-            mkdir -p codegraph-kernel/prebuilds/linux-x64
-            cp release/kernel/linux-x64/codegraph-kernel.node codegraph-kernel/prebuilds/linux-x64/
-            CODEGRAPH_KERNEL_EXPECT=1 npx vitest run __tests__/kernel-*.test.ts
-          else
-            echo "::error::linux-x64 kernel prebuild missing despite required matrix"
-            exit 1
+          bash scripts/build-bundle.sh win32-x64
+          if [ "${{ inputs.include_arm64 }}" = "true" ]; then
+            bash scripts/build-bundle.sh win32-arm64
           fi
-
-      - name: Build all platform bundles
-        run: |
-          for t in darwin-arm64 darwin-x64 linux-x64 linux-arm64 win32-x64 win32-arm64; do
-            bash scripts/build-bundle.sh "$t"
-          done
           ls -lh release
 
       - name: Generate SHA256SUMS
@@ -128,16 +112,10 @@ jobs:
               "" \
               "Includes the GDScript language extension on top of CodeGraph v${V}." \
               "" \
-              "### Install" \
+              "### Install (Windows PowerShell)" \
               "" \
-              "**Windows (PowerShell):**" \
               '```powershell' \
               'irm https://raw.githubusercontent.com/gethtitan/codegraph/extend-more/install.ps1 | iex' \
-              '```' \
-              "" \
-              "**macOS / Linux:**" \
-              '```bash' \
-              'curl -fsSL https://raw.githubusercontent.com/gethtitan/codegraph/extend-more/install.sh | sh' \
               '```' \
               "" \
               'Then run `codegraph install` in a new terminal to wire up your AI coding agent(s).' \
